@@ -1,3 +1,4 @@
+import { approximate } from '../lib/search';
 import React from 'react';
 import type { OpenPage } from '../lib/sidebar';
 import { loadFavicon } from '../lib/faviconLoader';
@@ -54,7 +55,8 @@ interface Props {
 /** 按 query 命中位置渲染文本，命中片段加 <mark> 高亮 */
 function Hl({ text, query }: { text: string; query?: string[] }) {
   if (!query?.length) return <>{text}</>;
-  const segs = highlightSegments(text, query);
+  const segs = highlightSegments(text, query.map(q =>
+    text.toLowerCase().includes(q) ? q : approximate(text, q).toLowerCase() || q));
   return (
     <>
       {segs.map((s, i) => (s.hit ? <mark key={i} className="bm__hl">{s.text}</mark> : <React.Fragment key={i}>{s.text}</React.Fragment>))}
@@ -199,7 +201,7 @@ export default function BookmarkRow({
                 title={groupPathText ? `分组：${groupPathText}` : `分组：${group.name}`}
               >
                 <span className="bm__group-dot" style={{ background: group.color }} />
-                <span>{group.name}</span>
+                <span><Hl text={group.name} query={query} /></span>
               </span>
             )}
             {visibleTags.map((t) => (
@@ -209,7 +211,7 @@ export default function BookmarkRow({
                 onClick={(e) => { e.stopPropagation(); onTagClick(t); }}
                 title={`筛选标签 ${t}`}
               >
-                <IconTag size={10} /> <span>{t}</span>
+                <IconTag size={10} /> <span><Hl text={t} query={query} /></span>
               </button>
             ))}
             {hiddenTags.length > 0 && (

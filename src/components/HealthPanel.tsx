@@ -86,7 +86,7 @@ export default function HealthPanel({ bookmarks, focus, onResult, onRemove }: Pr
       </div>
       {note && <p className="hint" role="status">{note}</p>}
       {!progress && retry.length > 0 && (
-        <BookmarkReview items={retry} detail={b => errors.get(b.id) || '待复查'} action="移入回收站" danger
+        <BookmarkReview allowIgnore items={retry} detail={b => errors.get(b.id) || '待复查'} action="移入回收站" danger
           onApply={ids => {
             onRemove(ids);
             setNote('');

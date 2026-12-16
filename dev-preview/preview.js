@@ -28,7 +28,7 @@ function clickWhenReady(selector) {
 async function openScene() {
   const enabled = key => params.get(key) === '1';
   if (enabled('savemenu') || enabled('savemenunew') || params.get('view') === 'tabs') {
-    await clickWhenReady('.sidebar .nav-item');
+    await clickWhenReady('.sidebar [data-view="tabs"]');
     if (enabled('savemenu') || enabled('savemenunew')) await clickWhenReady('.tab-row__add');
     if (enabled('savemenunew')) await clickWhenReady('.save-menu__new');
     return;
@@ -50,9 +50,9 @@ async function start() {
   const entry = location.pathname.endsWith('/options.html') ? manifest.options_page : manifest.side_panel.default_path;
   const html = await (await load(entry)).text();
   const page = new DOMParser().parseFromString(html, 'text/html');
-  const module = page.querySelector('script[type=module][src]');
+  const modules = page.querySelectorAll('script[type=module][src]');
   const styles = page.querySelectorAll('link[rel=stylesheet][href]');
-  if (!module || !styles.length) throw new Error('构建入口缺少脚本或样式');
+  if (!modules.length || !styles.length) throw new Error('构建入口缺少脚本或样式');
   const asset = (node, attr) => new URL(node.getAttribute(attr).replace(/^\//, ''), dist).href;
   installPreview(manifest, document.documentElement.dataset.theme === 'dark');
   await Promise.all([...styles].map(style => new Promise((resolve, reject) => {
@@ -63,7 +63,7 @@ async function start() {
     link.onerror = () => reject(new Error('构建样式未找到'));
     document.head.append(link);
   })));
-  await import(asset(module, 'src'));
+  for (const module of modules) await import(asset(module, 'src'));
   await openScene();
 }
 

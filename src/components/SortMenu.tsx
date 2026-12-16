@@ -4,9 +4,10 @@ import type { SortMode } from '../types';
 import { IconCheck } from './Icons';
 
 interface Props {
-  value: SortMode;
+  value: SortMode | 'relevance';
+  rankable: boolean;
   anchor: DOMRect;
-  onPick: (mode: SortMode) => void;
+  onPick: (mode: SortMode | 'relevance') => void;
   onClose: () => void;
 }
 
@@ -20,7 +21,8 @@ const OPTIONS: { value: SortMode; label: string; hint: string }[] = [
 const MENU_W = 176;
 
 /** 排序下拉菜单：直接选，而不是点击循环切换 */
-export default function SortMenu({ value, anchor, onPick, onClose }: Props) {
+export default function SortMenu({ value, rankable, anchor, onPick, onClose }: Props) {
+  const options = rankable ? [{ value: 'relevance' as const, label: '相关度', hint: '匹配及访问记录' }, ...OPTIONS] : OPTIONS;
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number }>({ top: -9999, left: -9999 });
 
@@ -29,12 +31,12 @@ export default function SortMenu({ value, anchor, onPick, onClose }: Props) {
     let left = anchor.right - MENU_W;
     left = Math.max(margin, Math.min(left, window.innerWidth - MENU_W - margin));
     let top = anchor.bottom + 4;
-    const estimatedH = 40 + OPTIONS.length * 38;
+    const estimatedH = 40 + options.length * 38;
     if (top + estimatedH > window.innerHeight - margin) {
       top = Math.max(margin, anchor.top - estimatedH - 4);
     }
     setPos({ top, left });
-  }, [anchor]);
+  }, [anchor, options.length]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -68,7 +70,7 @@ export default function SortMenu({ value, anchor, onPick, onClose }: Props) {
     >
       <div className="save-menu__head"><span>排序方式</span></div>
       <div className="save-menu__list">
-        {OPTIONS.map((o) => (
+        {options.map((o) => (
           <button
             key={o.value}
             className={`sort-menu__item ${value === o.value ? 'is-selected' : ''}`}

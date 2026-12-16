@@ -16,7 +16,7 @@
   <a href="#installation">Installation</a> ·
   <a href="#features">Features</a> ·
   <a href="#user-guide">User guide</a> ·
-  <a href="docs/releases/v2.2.0.md">Release notes and upgrade guide (Chinese)</a>
+  <a href="docs/releases/v2.5.0.md">Release notes and upgrade guide (Chinese)</a>
 </p>
 
 ![Marknest shows your bookmarks alongside the page you’re browsing](store-assets/out/01-bookmarks.png)
@@ -29,19 +29,21 @@
 | Find your place | Switch tabs to highlight the matching bookmark in its group. Select 已打开 to return to an open tab. |
 | Review bookmarks | Open the workspace in a separate tab to browse groups, preview notes and move bookmarks without leaving the list. |
 | Organize a large collection | Drag groups into a hierarchy, edit tags, titles and notes in bulk, and preview duplicates before merging. |
+| Search by pinyin | Type `pgkf` to find 苹果开发者. Matching text is highlighted, and the most relevant results appear first. |
+| Review cleanup suggestions | In 整理中心, preview suggested tags and groups, remove tracking parameters and retry failed link checks. |
 | Reuse a search | Combine domains, groups, tags, dates and reading status, then save the query as a smart folder. |
-| Choose where to keep your data | Use Chrome sync by default, or keep a large library on your device and transfer encrypted copies manually via WebDAV. |
+| Choose where to keep your data | Use Chrome sync by default, or keep a large library on your device and compare and sync encrypted copies via WebDAV. |
 | Recover an earlier version | Compare bookmark counts, restore one bookmark or group, or roll back the entire library. |
 
 ## Installation
 
-1. Download the extension ZIP (for example, `marknest-v2.2.0.zip`) from [GitHub Releases](https://github.com/Monkey0803/marknest/releases/latest). Skip the **Source code** archives.
+1. Download the extension ZIP (for example, `marknest-v2.5.0.zip`) from [GitHub Releases](https://github.com/Monkey0803/marknest/releases/latest). Skip the **Source code** archives.
 2. Extract it to a permanent location. Find the folder that directly contains `manifest.json`.
 3. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select that folder.
 
 Open Marknest from Chrome’s Extensions menu. **The extension interface is in Simplified Chinese.** To get started, save the current page (收藏当前页面) or preview your Chrome bookmarks (预览 Chrome 书签) for import.
 
-> **Back up your library before upgrading. Keep the existing extension installed.** Close the side panel and management tab, extract the new files over the old ones, then reload Marknest on the extensions page. Your storage mode stays the same. Upgrading from v2.1.0 keeps the same data format. If you are upgrading from v2.0.0, the first local write converts the library to a format that v2.0.0 cannot read. Export a full backup before downgrading. [Upgrade guide in Chinese](docs/releases/v2.2.0.md)
+> **Back up your library before upgrading. Keep the existing extension installed.** Close the side panel and management tab, extract the new files over the old ones, then reload Marknest on the extensions page. Your storage mode stays the same. Upgrading from v2.1.0 or v2.2.0 keeps the same data format. If you are upgrading from v2.0.0, the first local write converts the library to a format that v2.0.0 cannot read. Export a full backup before downgrading. [Upgrade guide in Chinese](docs/releases/v2.5.0.md)
 
 <details>
 <summary>Optional download verification on macOS</summary>
@@ -49,7 +51,7 @@ Open Marknest from Chrome’s Extensions menu. **The extension interface is in S
 Download the matching `.zip.sha256` file alongside the ZIP. From that directory, run the following command with your release filename and check for `OK` before extracting.
 
 ```bash
-shasum -a 256 -c marknest-v2.2.0.zip.sha256
+shasum -a 256 -c marknest-v2.5.0.zip.sha256
 ```
 
 </details>
@@ -66,7 +68,7 @@ shasum -a 256 -c marknest-v2.2.0.zip.sha256
 
 Click **＋** to save the current page. To save several tabs, open 当前标签页, choose which windows to include, and select a destination group under 收藏到. Bulk saves skip existing URLs. For more space, click the expand icon at the top to manage bookmarks in a separate tab.
 
-### Management workspace (v2.2.0)
+### Management workspace
 
 ![Group navigation, bookmark list and details in the management workspace](docs/images/workspace-v2.2.0.png)
 
@@ -77,6 +79,8 @@ Click 详情 in the toolbar to hide the pane. Marknest remembers your choice. Wi
 Choose a theme and layout under 设置 → 外观与导航. To review backups or restore data, go to 设置 → 存储与备份 → 管理存储与备份.
 
 ### Search and shortcuts
+
+Search Chinese titles by full pinyin or initials. For example, `bilibili` and `blbl` match 哔哩哔哩, and `pgkf` matches 苹果开发者. Ordinary keywords support typo tolerance. Use double quotes to require an exact phrase. Results are ranked by match quality, visit count and recency. Use the sort menu to override this order. Combine `最近一周` (last seven days) and `未分类` (ungrouped) to find new bookmarks to organize.
 
 Try `domain:github.com tag:dev unread` to find GitHub pages tagged `dev` that are still on your reading list. Open 筛选与最近搜索 to save the query as a smart folder.
 
@@ -106,8 +110,8 @@ Try `domain:github.com tag:dev unread` to find GitHub pages tagged `dev` that ar
 - Select ＋ 新建 next to 分组 to create a group, or open a group and choose ＋ 子分组 to nest one inside it. Drag a group onto another group to nest it, or onto the 分组 heading to move it to the top level. Deleting a group moves its contents up one level.
 - Drag bookmarks to reorder them or drop them onto a group. Shift-click to select a range, then move it, change tags or choose 编辑 to preview changes to notes, URL prefixes and titles.
 - Merge tag variants under 标签 → 管理. Set up domain and keyword rules under 设置 → 自动标签. Toggle tracking parameter removal under 设置 → 外观与导航.
-- Open 数据与整理 → 智能去重 to review which entry to keep, along with its tags and notes. Merging moves redundant entries to the trash. You can undo up to 20 recent edits.
-- Open 整理与巡检 for group suggestions and inactive bookmarks. Use 设置 → 闲置归档 to preview, archive or retrieve bookmarks. Health checks visit visible URLs. Review failures before deleting anything, as a network issue may be temporary.
+- Open 整理中心 → 智能去重 to review which entry to keep, along with its tags and notes. Merging moves redundant entries to the trash. You can undo up to 20 recent edits.
+- Open 整理中心 to review suggested groups and tags, clean tracking parameters, fix missing titles, consolidate similar groups and archive idle bookmarks. Select items to apply a change or ignore them for this visit. Use 设置 → 闲置归档 to preview, archive or retrieve bookmarks. Health checks visit visible URLs. Review failures before deleting anything, as a network issue may be temporary.
 - Export a group as a standalone, read-only HTML page from group settings. Check the links before sharing the file.
 
 </details>
@@ -123,13 +127,13 @@ Try `domain:github.com tag:dev unread` to find GitHub pages tagged `dev` that ar
 
 ## Storage and sync
 
-Open **数据与整理** (Data and organization) to check your storage mode and estimated usage. Marknest has two storage modes. Local mode also supports optional manual backups via WebDAV.
+Open **数据与整理** (Data and organization) to check your storage mode and estimated usage. Marknest has two storage modes. Local mode also supports optional WebDAV sync.
 
 | Option | Best for | How updates travel |
 | --- | --- | --- |
 | Chrome sync (default) | Sharing a library across Chrome profiles | Chrome distributes changes when both profiles use the same extension ID and Google account with sync enabled. |
 | Local storage | Large libraries or single-device use | Changes stay in IndexedDB in the current Chrome profile. Available space depends on browser quotas and free disk space. |
-| Local storage with WebDAV | Managing your own copies | Upload an encrypted file manually. Download, preview and confirm the import on the other device. |
+| Local storage with WebDAV | Managing your own copies | Compare changes and resolve conflicts before enabling automatic sync. |
 
 **Chrome’s built-in bookmarks have a separate import setting.** Enable 设置 → 浏览器同步 to bring new bookmarks, renames, moves and deletions from Chrome into Marknest. For existing bookmarks, start with 预览 Chrome 书签.
 
@@ -170,11 +174,12 @@ Select 查看迁移前备份 to preview and restore the most recent pre-migratio
 </details>
 
 <details>
-<summary>Transfer an encrypted copy via WebDAV</summary>
+<summary>Compare and sync with WebDAV</summary>
 
-1. In local mode, expand 加密备份与 WebDAV 手动同步. Enter the backup passphrase, the final HTTPS file URL and, if needed, a username and app password.
-2. Grant access to the target host on first use. The server must support GET, conditional PUT and strong ETags.
-3. If a remote copy exists, download and compare it first. **Uploading replaces the entire remote file. There is no automatic merge.** If a conflict occurs, download again and review the changes.
+1. In local mode, open 数据与整理 → 加密备份与 WebDAV 同步. Enter the backup passphrase, final HTTPS file URL, username and app password. Grant access to the target host. Use 测试连接 to check the file. The server needs GET, conditional PUT and strong ETags.
+2. Choose 比较与同步. The first sync keeps records with different IDs, even if their URLs match. Review duplicates in 整理中心 after syncing. Later comparisons use the last encrypted baseline, including deletions. Bookmarks, trash and groups sync together. Each device keeps its settings and browser bindings. Choose a side for conflicting edits before confirming. If you use a privacy PIN, set the same PIN on both devices.
+3. Select 本页开启自动同步 to sync after local saves, on reconnect and at the selected interval (1, 5, 15, 30 or 60 minutes). Keep this page open. Conflicts pause automatic sync. Reloading or closing the page removes the session credentials. Saving the connection stores only the address, username and interval on this device.
+4. 上传加密副本 replaces the remote file with a full encrypted backup. Use 下载并比较 to preview a full restore. Back up first. Clearing the comparison baseline makes the next sync a first pairing and may bring back deleted records.
 
 </details>
 
@@ -234,7 +239,7 @@ Load `dist/` as an unpacked extension at `chrome://extensions`. Rebuild and relo
 
 After `npm run demo`, open the [light panel](http://127.0.0.1:8899/dev-preview/preview.html), [dark panel](http://127.0.0.1:8899/dev-preview/preview-dark.html), [management tab](http://127.0.0.1:8899/dev-preview/options.html), [open tabs](http://127.0.0.1:8899/dev-preview/preview.html?view=tabs) or [settings](http://127.0.0.1:8899/dev-preview/preview.html?settings=1). Set `PORT` to change the port.
 
-Browser tests use temporary Chrome profiles and cover local format upgrades, corruption recovery, transaction rollback, nested HTML imports, quota exhaustion, conflicting edits across windows and large local libraries. WebDAV tests use simulated responses. Verify compatibility with your server and Chrome sync across devices separately.
+Browser tests use temporary Chrome profiles and cover local format upgrades, corruption recovery, transaction rollback, nested HTML imports, quota exhaustion, conflicting edits across windows and large local libraries. WebDAV tests cover simulated errors and two Chrome profiles connected to a local HTTPS test server. Verify compatibility with your server and Chrome sync across devices separately.
 
 </details>
 

@@ -120,7 +120,7 @@ export default function SettingsDialog({
                 <p className="hint">{device ? '书签保存在当前浏览器配置中。卸载前请导出完整备份。' : 'Chrome 负责在登录同一账户并开启同步的设备间传递更新。'}</p>
                 <button className="btn btn--primary" onClick={onData}>管理存储与备份</button>
               </div>
-              <p className="hint">在「数据与整理」中切换存储模式、查看历史版本或导出加密备份。本机模式还支持 WebDAV 手动同步。</p>
+              <p className="hint">在「数据与整理」中切换存储模式、查看历史版本或导出加密备份。本机模式还支持 WebDAV 比较与自动同步。</p>
               <h3>浏览器书签</h3>
               <p className="hint">跟随 Chrome 原生书签的变更与书签库的存储模式独立。</p>
               <button className="btn btn--ghost" onClick={() => setTab('browsersync')}>配置浏览器同步</button>

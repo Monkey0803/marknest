@@ -276,6 +276,22 @@ export class SyncController {
     }
   };
 
+  verifyDav = async (expected: AppState) => {
+    const header = await deviceRecords.get('library');
+    if (!await deviceMode() || this.revision !== header?.revision || !this.active || this.migrating ||
+        this.view.state !== expected || this.view.blocked || this.view.sync.phase !== 'synced' || this.draft) {
+      throw new Error('本机库已变化或待保存，请重新比较');
+    }
+  };
+
+  applyDav = async (expected: AppState, next: AppState) => {
+    if (!this.view.device || this.view.state !== expected || this.view.sync.phase !== 'synced'
+        || this.view.blocked || this.migrating || this.draft) throw new Error('本机库已变化，请重新比较');
+    this.commit(() => next, 'WebDAV 合并前');
+    await this.flush();
+    if (this.view.blocked || this.draft || this.view.sync.phase !== 'synced') throw new Error('本机保存未完成，请检查恢复面板');
+  };
+
   switchMode = async (expected: AppState, keepChrome = false) => navigator.locks.request('mn:sync', async () => {
     const { device, blocked, sync, state } = this.view;
     if (blocked || state !== expected || sync.phase !== 'synced' || this.draft) throw new Error('请等待保存完成并重新预览');

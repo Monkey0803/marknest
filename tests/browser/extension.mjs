@@ -1,20 +1,24 @@
-import { readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:https';
+import { tmpdir } from 'node:os';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { watchSnapshots } from './storage.js';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
 
-async function launchExtension(t) {
+async function launchExtension(t, localServer) {
   // Empty userDataDir gives this test a disposable Chrome profile.
   const context = await chromium.launchPersistentContext('', {
     channel: process.env.MARKNEST_BROWSER || 'chrome',
     headless: true,
+    ignoreHTTPSErrors: !!localServer,
     ignoreDefaultArgs: ['--disable-extensions'],
     args: ['--enable-unsafe-extension-debugging', '--no-first-run'],
   });
   t.after(() => context.close());
-  await context.route(/^https?:/, route => route.abort());
+  await context.route(/^https?:/, route => localServer && route.request().url() === localServer ? route.continue() : route.abort());
   const session = await context.browser().newBrowserCDPSession();
   const { id } = await session.send('Extensions.loadUnpacked', { path: resolve('dist') });
   const page = context.pages()[0];
@@ -245,7 +249,7 @@ for (const size of [10000, 30000, 50000]) {
     await changeMode(page, true);
     await page.locator('[title="数据与整理"]').click();
     const bookmarks = Array.from({ length: size }, (_, i) => ({
-      id: 'large-' + i, title: 'LargeBook' + i + 'End', url: 'https://large.test/' + i,
+      id: 'large-' + i, title: 'LargeBook' + i + 'End' + (i === 42 ? '苹果开发者' : '书签收藏'), url: 'https://large.test/' + i,
       tags: [], createdAt: i + 1, order: i, groupId: null,
     }));
     const start = performance.now();
@@ -266,6 +270,11 @@ for (const size of [10000, 30000, 50000]) {
     assert.equal(await page.locator('.bm').count(), 1);
     t.diagnostic(`save ${Math.round(saved-start)} ms, reload ${Math.round(loaded-saved)} ms, scroll + search ${Math.round(performance.now()-loaded)} ms`);
     if (size === 50000) {
+      const pinyinStart = performance.now();
+      await search.fill('pgkf');
+      await page.locator('[data-bm-id="large-42"] mark').getByText('苹果开发', { exact: true }).waitFor();
+      assert.equal(await page.locator('.bm').count(), 1);
+      t.diagnostic('Pinyin search across 50000 records ' + Math.round(performance.now() - pinyinStart) + ' ms');
       await page.evaluate(() => {
         const put = IDBObjectStore.prototype.put;
         window.updated = [];
@@ -576,4 +585,160 @@ test('workbench pin action persists in extension storage after reload', async t 
   await page.reload();
   await details.getByText('取消置顶', { exact: true }).waitFor();
   assert.equal(await details.locator('h2').innerText(), 'Detail item');
+});
+
+test('pinyin, fuzzy highlights and organizer suggestions work in the extension', async t => {
+  const { page, url } = await launchExtension(t);
+  page.setDefaultTimeout(8000);
+  await page.goto(url);
+  await page.locator('[title="数据与整理"]').click();
+  const bookmarks = ['苹果开发者', '哔哩哔哩', 'GitHub'].map((title, i) => ({
+    title, id: String(i), url: 'https://example.test/' + (i || 1) + '?utm_source=' + i, createdAt: Date.now(),
+    tags: i === 0 ? ['开发'] : [], groupId: null,
+  }));
+  await page.locator('input[accept="application/json,.json"]').setInputFiles({
+    name: 'test.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ bookmarks, groups: [], settings: {} })),
+  });
+  await page.getByText('确认导入').click();
+  const search = page.getByLabel('搜索书签', { exact: true });
+  for (const [term, hit] of [['pgkf', '苹果开发'], ['bilibili', '哔哩哔哩'], ['githbu', 'GitHub']]) {
+    await search.fill(term);
+    await page.locator('.bm__title mark').getByText(hit, { exact: true }).waitFor();
+  }
+  await search.clear();
+  await page.getByRole('button', { name: '整理中心' }).click();
+  const center = page.getByRole('dialog', { name: '整理中心' });
+  await center.getByText('打开智能去重').click();
+  await page.getByRole('dialog', { name: '智能去重' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '整理中心' }).click();
+  const tags = center.locator('.bookmark-review').filter({ hasText: '添加标签' });
+  await tags.locator('label').filter({ hasText: '哔哩哔哩' }).locator('input').check();
+  await tags.getByText('本次忽略').click();
+  assert.equal(await tags.locator('label').count(), 1);
+  await tags.locator('input').check();
+  await tags.getByText('添加标签（1）').click();
+  await search.fill('tag:开发');
+  await page.waitForFunction(() => document.querySelectorAll('.bm').length === 2);
+  await search.clear();
+  await page.getByRole('button', { name: '整理中心' }).click();
+  const clean = center.locator('.bookmark-review').filter({ hasText: '清理追踪参数' });
+  await clean.getByText('全选 3 条').click();
+  await clean.getByText('清理追踪参数（3）').click();
+  await page.locator('.bookmark-details .detail-url span').getByText(/^https:\/\/example.test\/\d$/).waitFor();
+});
+
+test('two Chrome profiles merge over HTTPS WebDAV, auto-push changes, detect and resolve conflicts', async t => {
+  const dir = await mkdtemp(resolve(tmpdir(), 'marknest-dav-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+    '-subj', '/CN=127.0.0.1', '-keyout', 'key.pem', '-out', 'cert.pem'], { cwd: dir, stdio: 'ignore' });
+  let data = '', rev = 0;
+  const server = createServer({ key: await readFile(dir + '/key.pem'), cert: await readFile(dir + '/cert.pem') }, async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, If-Match, If-None-Match, Content-Type');
+    res.setHeader('Access-Control-Expose-Headers', 'ETag');
+    if (req.method === 'OPTIONS') return res.writeHead(204).end();
+    if (req.headers.authorization !== 'Basic ' + Buffer.from('tester:app-secret').toString('base64')) return res.writeHead(401).end();
+    if (req.method === 'PUT') {
+      if (data ? req.headers['if-match'] !== '"' + rev + '"' : req.headers['if-none-match'] !== '*') return res.writeHead(412).end();
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      data = Buffer.concat(chunks).toString();
+      rev++;
+      return res.writeHead(201).end();
+    }
+    res.writeHead(data ? 200 : 404, { ETag: '"' + rev + '"' }).end(data);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const endpoint = 'https://127.0.0.1:' + server.address().port + '/remote.php/dav/files/test/marknest.json';
+  async function profile(name) {
+    const { page, url } = await launchExtension(t, endpoint);
+    page.setDefaultTimeout(12000);
+    await page.goto(url);
+    await addBookmark(page, 'https://example.test/' + name, name);
+    await page.locator('.sync-badge--synced').waitFor();
+    await changeMode(page, true);
+    // Only the browser-owned optional permission prompt is stubbed; traffic goes to loopback.
+    await page.evaluate(() => { chrome.permissions.request = async () => true; });
+    page.on('requestfailed', r => { if (r.url() === endpoint) t.diagnostic(r.failure().errorText); });
+    return page;
+  }
+  async function compare(page) {
+    await page.locator('[title="数据与整理"]').click();
+    const tools = page.locator('.storage-tools');
+    await tools.locator('summary').click();
+    await tools.getByPlaceholder('备份口令').fill('test-vault');
+    await tools.getByPlaceholder('https://…/marknest.json').fill(endpoint);
+    await tools.getByPlaceholder('WebDAV 用户名').fill('tester');
+    await tools.getByPlaceholder('WebDAV 应用密码').fill('app-secret');
+    await tools.locator('select').selectOption('1');
+    await tools.getByText('保存服务器配置').click();
+    const dialog = page.waitForEvent('dialog');
+    const testing = tools.getByText('测试连接').click();
+    const result = await dialog;
+    const info = result.message();
+    await result.accept();
+    await testing;
+    assert.match(info, /已连接|连接与解密成功/);
+    await tools.getByText('比较与同步').click();
+    await tools.locator('.dav-review').waitFor().catch(async error => { t.diagnostic(await tools.innerText()); throw error; });
+  }
+  async function submit(page) {
+    await page.getByText('确认同步', { exact: true }).click();
+    await page.locator('.dav-review').waitFor({ state: 'detached' });
+    await page.locator('.storage-tools').getByText(/同步完成/).waitFor();
+    await page.keyboard.press('Escape');
+  }
+  async function edit(page, title) {
+    await page.locator('.bm__main').filter({ hasText: 'First' }).click();
+    await page.locator('.bookmark-details').getByText('编辑', { exact: true }).click();
+    const name = page.getByPlaceholder('给书签起个名字');
+    await page.locator('input[placeholder="给书签起个名字"]:focus').waitFor();
+    await name.fill(title);
+    await page.getByText('保存修改', { exact: true }).click();
+    await page.locator('.bookmark-list').getByText(title).waitFor().catch(async error => {
+      t.diagnostic((await page.locator('body').innerText()).slice(-700));
+      throw error;
+    });
+    await page.locator('.sync-badge--synced').waitFor();
+  }
+  const a = await profile('First');
+  await a.clock.install();
+  await compare(a);
+  await a.getByLabel('本页开启自动同步').check();
+  await submit(a);
+  assert.equal(rev, 1);
+  assert.equal(JSON.parse(data).format, 'marknest-aes-v1');
+  assert(!data.includes('First'));
+  await addBookmark(a, 'https://example.test/extra', 'Auto');
+  await a.waitForResponse(r => r.url() === endpoint && r.request().method() === 'PUT');
+  assert.equal(rev, 2);
+  const b = await profile('Second');
+  await compare(b);
+  await submit(b);
+  await b.locator('.bookmark-list').getByText('Auto').waitFor();
+  await a.clock.fastForward(61000);
+  await a.locator('.bookmark-list').getByText('Second').waitFor();
+  await a.locator('.sync-badge--synced').waitFor();
+  await a.context().setOffline(true);
+  await edit(a, 'First A');
+  await edit(b, 'First B');
+  await compare(b);
+  await submit(b);
+  const revision = rev;
+  await a.context().setOffline(false);
+  await a.locator('[title*="自动同步暂停"]').waitFor();
+  assert.equal(rev, revision);
+  await compare(a);
+  assert(await a.getByText('确认同步', { exact: true }).isDisabled());
+  await a.getByLabel('冲突处理').selectOption('remote');
+  await submit(a);
+  await a.locator('.bookmark-list').getByText('First B').waitFor();
+  await a.reload();
+  await a.locator('.bookmark-list').getByText('First B').waitFor();
+  const storage = await a.evaluate(() => JSON.stringify(localStorage));
+  assert(storage.includes(endpoint) && !storage.includes('app-secret') && !storage.includes('test-vault'));
 });

@@ -1856,3 +1856,21 @@ body.is-resizing { cursor: col-resize; user-select: none; }
   .settings-modal .settings-nav__item { justify-content: center; padding: 8px 0; font-size: 11px; border: none; border-radius: var(--r-sm); }
   .settings-modal .settings-nav__item svg { display: none; }
 }
+
+.organize-center, .dav-review { display: grid; gap: 14px; min-width: 0; overflow-wrap: anywhere; }
+.organize-center > *, .dav-review > * { min-width: 0; }
+.organize-center summary, .dav-review summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
+.organize-center .review-actions { flex-wrap: wrap; }
+.organize-center .health-list__row small:last-child { max-width: 45%; overflow-wrap: anywhere; white-space: normal; }
+.modal--organize { max-width: 720px; }
+.organize-center > .health-stats { display: grid; grid-template-columns: repeat(auto-fit,minmax(104px,1fr)); gap: 8px; }
+.organize-center > .health-stats .health-chip { display: grid; gap: 4px; border-radius: var(--r-sm); padding: 10px 14px; }
+.organize-center > .health-stats b { font: 600 22px var(--font-ui); color: var(--ink); }
+.organize-center .data-section__title { font-size: 14px; color: var(--ink); letter-spacing: normal; }
+.organize-center .bookmark-review { border: 1px solid var(--line); padding: 0 10px 8px; border-radius: var(--r-sm); }
+.organize-center .review-list small:last-child { color: var(--accent-strong); }
+.organize-center .review-label > small:last-child { color: var(--muted); max-width: 100%; white-space: nowrap; }
+.storage-tools .dav-review input[type=checkbox] { width: auto; accent-color: var(--accent); }
+.dav-review > div { border-top: 1px solid var(--line); padding: 8px 0; }
+.dav-review p { margin: 4px 0; font-size: 12px; color: var(--ink-2); }
+.storage-tools select { max-width: 100%; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); color: inherit; padding: 6px; }

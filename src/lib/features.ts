@@ -1,3 +1,4 @@
+import { approximate } from './search';
 /**
  * 功能级纯函数集合：URL 清理、高级搜索 DSL、智能文件夹、自动打标签、数据洞察、PIN。
  * 这些函数不依赖 chrome API 或 React，方便单独推理与复用。
@@ -119,6 +120,8 @@ export function createPageLookup(visible: Bookmark[]) {
 export interface ParsedQuery {
   /** 普通关键词（可多个，全部命中） */
   terms: string[];
+  ungrouped?: boolean;
+  literal?: string[];
   tags: string[];
   domains: string[];
   groups: string[];
@@ -162,6 +165,9 @@ export function parseSearchQuery(raw: string): ParsedQuery {
   const tokens = searchTokens(raw);
   const unquote = (s: string) => s.replace(/^"|"$/g, '');
   for (const token of tokens) {
+    if (token === '未分类') { out.ungrouped = true; continue; }
+    if (token === '最近一周') { out.after = Date.now() - 7 * 86400000; continue; }
+    if (token.startsWith('"')) (out.literal ??= []).push(unquote(token).toLowerCase());
     const flag = flagOf(token);
     if (flag) { out[flag] = true; continue; }
     const colon = token.indexOf(':');
@@ -204,6 +210,7 @@ export function searchText(bm: Bookmark, ctx: MatchContext) {
 
 /** 判断单个书签是否命中解析后的查询（所有条件均须匹配） */
 export function matchesQuery(bm: Bookmark, q: ParsedQuery, ctx: MatchContext): boolean {
+  if (q.ungrouped && bm.groupId) return false;
   if (q.unread && !bm.readLater) return false;
   if (q.pinned && !bm.pinned) return false;
   if (q.untagged && bm.tags.length > 0) return false;
@@ -218,7 +225,7 @@ export function matchesQuery(bm: Bookmark, q: ParsedQuery, ctx: MatchContext): b
   }
   if (q.terms.length) {
     const hay = searchText(bm, ctx);
-    if (!q.terms.every((t) => hay.includes(t))) return false;
+    if (!q.terms.every((t) => hay.includes(t) || (!q.literal?.includes(t) && approximate(hay, t, bm)))) return false;
   }
   return true;
 }

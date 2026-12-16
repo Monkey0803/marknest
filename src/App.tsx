@@ -1,3 +1,5 @@
+import { useDav } from './lib/useDav';
+import { rankResults } from './lib/search';
 import BookmarkDetails from './components/BookmarkDetails';
 import { invertSelection, selectRange, type BatchChange } from './lib/batch';
 import SearchTools from './components/SearchTools';
@@ -55,7 +57,7 @@ import SettingsDialog from './components/SettingsDialog';
 import PinDialog from './components/PinDialog';
 import DedupeDialog, { type DedupeOperation } from './components/DedupeDialog';
 
-type Panel = 'import' | 'bookmarks' | 'groups' | 'data' | 'shortcuts';
+type Panel = 'organize' | 'import' | 'bookmarks' | 'groups' | 'data' | 'shortcuts';
 
 /** 虚拟视图 id（侧栏快捷入口，非真实分组） */
 const VIRTUAL_VIEWS = new Set(['all', 'ungrouped', 'recent', 'recent-added', 'read-later', 'trash']);
@@ -83,6 +85,7 @@ export default function App() {
 }
 
 function Library({ store }: { store: BookmarkStore }) {
+  const dav = useDav(store);
   const pinGate = usePinGate();
   const isOptions = window.location.pathname.includes('options');
 
@@ -129,6 +132,7 @@ function Library({ store }: { store: BookmarkStore }) {
   /** 批量操作的目标分组菜单 / 批量加标签输入框 */
   const [bulkMoveAnchor, setBulkMoveAnchor] = useState<DOMRect | null>(null);
   /** 排序菜单锚点 */
+  const [byRelevance, setByRelevance] = useState(true);
   const [sortAnchor, setSortAnchor] = useState<DOMRect | null>(null);
   const [bulkTagOpen, setBulkTagOpen] = useState(false);
   const [bulkTag, setBulkTag] = useState('');
@@ -443,6 +447,7 @@ function Library({ store }: { store: BookmarkStore }) {
       run: cycleTheme,
     },
     { id: 'groups', label: '管理分组', run: () => setPanel('groups') },
+    { id: 'organize', label: '整理中心', run: () => setPanel('organize') },
     { id: 'data', label: '数据与整理', run: () => setPanel('data') },
     { id: 'shortcuts', label: '查看快捷键', run: () => setPanel('shortcuts') },
     { id: 'recent-added', label: '浏览最近添加', run: () => browseTo('recent-added') },
@@ -547,7 +552,7 @@ function Library({ store }: { store: BookmarkStore }) {
   }, [visibleBookmarks]);
 
   /** 智能去重：按 URL 指纹归组（忽略协议/www/追踪参数等），每组推荐信息最完整的保留项 */
-  const duplicateGroups = useMemo(() => panel === 'data' || panel === 'import' || dedupeOpen ? findDuplicateGroups(visibleBookmarks) : [], [visibleBookmarks, panel, dedupeOpen]);
+  const duplicateGroups = useMemo(() => panel === 'organize' || focusHealth || dedupeOpen ? findDuplicateGroups(visibleBookmarks) : [], [visibleBookmarks, panel, focusHealth, dedupeOpen]);
   /** 阅读清单未读数量（侧栏角标） */
   const unreadCount = useMemo(
     () => visibleBookmarks.filter((b) => b.readLater).length,
@@ -586,7 +591,9 @@ function Library({ store }: { store: BookmarkStore }) {
   const filteredRef = useRef<Bookmark[]>([]);
 
   const parsed = useMemo(() => parseSearchQuery(deferredQuery), [deferredQuery]);
-  const highlightTerms = useMemo(() => [...parsed.terms, ...parsed.domains], [parsed]);
+  const rankable = parsed.terms.length > 0 && !['recent', 'recent-added', 'read-later', 'trash'].includes(activeGroup);
+  const ranked = rankable && byRelevance;
+  const highlightTerms = useMemo(() => [...parsed.terms, ...parsed.domains, ...parsed.tags, ...parsed.groups], [parsed]);
   const filtered = useMemo(() => {
     if (activeGroup === 'trash' && view === 'bookmarks') return trash;
     const smartQuery = folderQueries.get(activeGroup);
@@ -620,8 +627,8 @@ function Library({ store }: { store: BookmarkStore }) {
         .sort((a, b) => b.createdAt - a.createdAt);
     }
     items = sortBookmarks(items, settings.sort);
-    return items;
-  }, [visibleBookmarks, trash, parsed, activeGroup, activeTag, settings.sort, folderQueries, subtreeMap, matchCtx, view]);
+    return ranked ? rankResults(items, parsed.terms) : items;
+  }, [visibleBookmarks, trash, parsed, ranked, activeGroup, activeTag, settings.sort, folderQueries, subtreeMap, matchCtx, view]);
   filteredRef.current = filtered;
   const canInspect = isOptions && view === 'bookmarks' && activeGroup !== 'trash' && !selectMode;
   const docked = canInspect && desktop && !collapsed;
@@ -1129,6 +1136,8 @@ function Library({ store }: { store: BookmarkStore }) {
             <span>{isOptions ? '管理工作台' : '书签管家'}</span>
           </div>
         </div>
+        {store.device && dav.status && <button className="btn btn--ghost btn--sm" title={dav.status}
+          onClick={() => setPanel('data')}>DAV {dav.busy ? '…' : dav.status === '同步完成' ? '✓' : dav.status === '自动同步已停止' ? '·' : '!'}</button>}
         <SyncBadge device={store.device} sync={store.sync} onRefresh={refresh} />
         <div className="topbar__actions">
           {canInspect && desktop && <button className="btn btn--ghost btn--sm" aria-pressed={docked} onClick={toggleDetails}>
@@ -1260,7 +1269,11 @@ function Library({ store }: { store: BookmarkStore }) {
           </div>
           <div className="sidebar__section">
             <p className="sidebar__label">浏览</p>
+            <button className="nav-item" onClick={() => { setDrawerOpen(false); setPanel('organize'); }}>
+              <IconSparkle size={15} /><span>整理中心</span>
+            </button>
             <button
+              data-view="tabs"
               className={`nav-item ${view === 'tabs' ? 'nav-item--active' : ''}`}
               onClick={() => { setView('tabs'); setActiveTag(null); setQuery(''); }}
             >
@@ -1638,12 +1651,12 @@ function Library({ store }: { store: BookmarkStore }) {
                       const rect = e.currentTarget.getBoundingClientRect();
                       setSortAnchor((cur) => (cur ? null : rect));
                     }}
-                    title={`排序：${sortLabels[settings.sort]}（点击选择）`}
+                    title={`排序：${ranked ? '相关度' : sortLabels[settings.sort]}（点击选择）`}
                     aria-haspopup="menu"
                     aria-expanded={!!sortAnchor}
                   >
                     <IconSort size={13} />
-                    <span className="sort-btn__label">{sortLabels[settings.sort]}</span>
+                    <span className="sort-btn__label">{ranked ? '相关度' : sortLabels[settings.sort]}</span>
                     <IconChevron size={10} className="sort-btn__caret" />
                   </button>
                   <div className="view-switch" role="group" aria-label="视图模式">
@@ -1946,7 +1959,10 @@ function Library({ store }: { store: BookmarkStore }) {
           onClose={() => setBulkMoveAnchor(null)}
         />
       )}
-      {(panel === 'data' || panel === 'import') && <DataDialog
+      {(panel === 'data' || panel === 'import' || panel === 'organize') && <DataDialog
+        dav={dav}
+        center={panel === 'organize' || focusHealth}
+        onCenter={() => setPanel('organize')}
         recovery={store}
         visibleGroups={visibleGroups}
         onTrash={() => { setPanel(null); setRecycleOpen(true); }}
@@ -1993,10 +2009,12 @@ function Library({ store }: { store: BookmarkStore }) {
       />}
       {sortAnchor && (
         <SortMenu
-          value={settings.sort}
+          value={ranked ? 'relevance' : settings.sort}
+          rankable={rankable}
           anchor={sortAnchor}
           onPick={(mode) => {
-            store.setSort(mode);
+            setByRelevance(mode === 'relevance');
+            if (mode !== 'relevance') store.setSort(mode);
             setSortAnchor(null);
           }}
           onClose={() => setSortAnchor(null)}
@@ -2029,7 +2047,8 @@ function Library({ store }: { store: BookmarkStore }) {
       <QuickSwitcher
         open={switcherOpen}
         bookmarks={visibleBookmarks}
-        groups={groups}
+        groups={visibleGroups}
+        context={matchCtx}
         commands={switcherCommands}
         onClose={() => setSwitcherOpen(false)}
         onPickBookmark={handleSwitcherBookmark}

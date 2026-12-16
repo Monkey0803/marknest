@@ -24,6 +24,7 @@ export default function SearchTools({ query, history, onQuery, onClearHistory, o
           <IconSmartFolder size={12} /> 保存搜索
         </button>
       </div>
+      {!query && <small className="hint">支持全拼、首字母和拼写容错。试试「未分类」「最近一周」或用双引号精确匹配。</small>}
       {!query && history.length > 0 && (
         <div className="search-history">
           <span>最近搜索</span>

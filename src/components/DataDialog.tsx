@@ -29,6 +29,8 @@ function readLastExportAt(): number {
 }
 
 interface Props extends StorageProps, OrganizeProps {
+  center: boolean;
+  onCenter: () => void;
   recovery: Recovery;
   startImport: boolean;
   /** 重复书签的冗余条数 */
@@ -50,7 +52,7 @@ interface Props extends StorageProps, OrganizeProps {
 }
 
 export default function DataDialog({
-  recovery, startImport, state, visibleBookmarks, visibleGroups, duplicateCount, duplicateGroupCount, onClose, device, onSwitch, onApply, onArchive,
+  dav, center, onCenter, recovery, startImport, state, visibleBookmarks, visibleGroups, duplicateCount, duplicateGroupCount, onClose, device, onSwitch, onApply, onArchive,
   onOpenDedupe, onTrash, onDeleteBookmarks, onApplyTemplate,
   focusHealth, onHealthResult,
 }: Props) {
@@ -59,7 +61,7 @@ export default function DataDialog({
   const [permIssue, setPermIssue] = useState<'permission' | 'unknown' | null>(null);
   const [diag, setDiag] = useState<SyncDiagnostic | null>(null);
   const files = useRef<HTMLElement>(null);
-  const organize = useRef<HTMLDivElement>(null);
+  const title = center ? '整理中心' : '数据与整理';
   const jump = (target: HTMLElement | null) => {
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: 'start' });
@@ -182,20 +184,21 @@ export default function DataDialog({
       <div
         ref={modalRef}
         tabIndex={-1}
-        className="modal modal--wide"
+        className={center ? 'modal modal--wide modal--organize' : 'modal modal--wide'}
         role="dialog"
         aria-modal="true"
-        aria-label="数据与整理"
+        aria-label={title}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="modal__head">
-          <h2 className="modal__title">数据与整理</h2>
+          <h2 className="modal__title">{title}</h2>
           <button className="icon-btn" onClick={onClose} aria-label="关闭">
             <IconClose size={18} />
           </button>
         </div>
 
         <div className="modal__body data-body">
+          {!center && <>
           {message && <div className="notice" role="status">{message}</div>}
           {plan && <section className="data-section import-preview" role="region" aria-label="导入预览">
             <h3 className="data-section__title">{plan.source} 导入预览</h3>
@@ -214,7 +217,7 @@ export default function DataDialog({
           <div className="data-quick">
             <button className="btn btn--primary" onClick={doImportBrowser}><IconDownload size={16} />导入 Chrome 现有书签</button>
             <button className="btn btn--ghost" onClick={() => jump(files.current)}><IconUpload size={14} />文件导入导出</button>
-            <button className="btn btn--ghost" onClick={() => jump(organize.current)}><IconSparkle size={14} />整理与巡检</button>
+            <button className="btn btn--ghost" onClick={onCenter}><IconSparkle size={14} />整理与巡检</button>
           </div>
           <p className="hint">导入前可以预览分组、重复网址和预计占用。</p>
           {usage && <section className="data-section">
@@ -224,7 +227,7 @@ export default function DataDialog({
             <button className="btn btn--ghost btn--sm" onClick={onTrash}>检查回收站</button>
             {duplicateCount > 0 && <button className="btn btn--ghost btn--sm" onClick={onOpenDedupe}>审阅 {duplicateCount} 条重复书签</button>}
           </section>}
-          <StorageTools {...{ state, device, onSwitch, preview }} saved={recovery.sync.phase === 'synced'} onExport={markExported} />
+          <StorageTools {...{ state, device, onSwitch, preview, dav }} saved={recovery.sync.phase === 'synced'} onExport={markExported} />
           <BackupPanel recovery={recovery} />
 
           {!device && <section className="data-section">
@@ -372,7 +375,14 @@ export default function DataDialog({
             <p className="hint">已存在的同名分组会自动跳过，不会重复创建。</p>
           </section>
 
-          <div ref={organize} tabIndex={-1} className="data-section">
+          </>}
+          {center && <div className="organize-center">
+            <div className="health-stats">
+              <span className="health-chip">可见书签 <b>{visibleBookmarks.length}</b></span>
+              <span className="health-chip">重复 <b>{duplicateCount}</b></span>
+              <span className="health-chip">未分类 <b>{visibleBookmarks.filter(b => !b.groupId).length}</b></span>
+              <span className="health-chip">无标签 <b>{visibleBookmarks.filter(b => !b.tags.length).length}</b></span>
+            </div>
             <Organize {...{ state, visibleBookmarks, visibleGroups, onArchive, onApply }} />
             <HealthPanel bookmarks={visibleBookmarks} focus={!!focusHealth}
               onResult={onHealthResult} onRemove={onDeleteBookmarks} />
@@ -390,7 +400,7 @@ export default function DataDialog({
                 </div>
               )}
             </section>
-          </div>
+          </div>}
         </div>
       </div>
     </div>

@@ -1,7 +1,7 @@
 {
   "name": "marknest",
   "private": true,
-  "version": "2.2.0",
+  "version": "2.5.0",
   "type": "module",
   "description": "Marknest - 支持 Chrome 同步与本机存储的侧边栏书签管理器",
   "scripts": {
@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.15.0",
+    "pinyin-pro": "^3.29.5",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

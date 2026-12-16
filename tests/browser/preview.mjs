@@ -241,3 +241,21 @@ test('settings link to storage, change layout and theme, keep narrow tabs access
   await page.getByRole('dialog', { name: '数据与整理' }).waitFor();
   assert.equal(await page.getByRole('dialog', { name: '设置', exact: true }).count(), 0);
 });
+
+test('organizer is independent, responsive and shows duplicate summary', async t => {
+  const page = await preview(t, 'options.html');
+  page.setDefaultTimeout(5000);
+  await page.setViewportSize({ width: 1240, height: 740 });
+  await page.getByRole('button', { name: '整理中心' }).click();
+  const center = page.getByRole('dialog', { name: '整理中心' });
+  await center.waitFor();
+  assert.equal(await center.locator('.storage-tools').count(), 0);
+  for (const width of [320, 360, 600, 1100]) {
+    await page.setViewportSize({ width, height: 680 });
+    await page.waitForFunction(() => {
+      const body = document.querySelector('.data-body');
+      return body.scrollWidth <= body.clientWidth;
+    });
+  }
+  await center.getByText('智能去重', { exact: true }).waitFor();
+});

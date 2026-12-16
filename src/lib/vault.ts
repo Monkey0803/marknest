@@ -38,6 +38,10 @@ export function endpoint(address: string) {
   return url;
 }
 
+export function strongTag(tag: string | null) {
+  return !!tag && /^"[^"]*"$/.test(tag);
+}
+
 export async function remoteFile(url: URL, user: string, secret: string, password: string) {
   const headers: Record<string, string> = user ? { Authorization: 'Basic ' + encode(encoder.encode(user + ':' + secret)) } : {};
   const request = (options: RequestInit) => fetch(url, {
@@ -48,11 +52,13 @@ export async function remoteFile(url: URL, user: string, secret: string, passwor
   const tag = response.headers.get('etag');
   const state = response.ok ? await decrypt(await response.text(), password) : undefined;
   return {
-    state,
-    async upload(local: AppState) {
-      if (state && (!tag || !/^"[^"]*"$/.test(tag))) throw new Error('服务器没有提供强 ETag，已停止覆盖');
+    state, tag,
+    async upload(local: AppState, guardCurrent?: () => void | Promise<void>) {
+      if (state && !strongTag(tag)) throw new Error('服务器没有提供强 ETag，已停止覆盖');
       const guard: Record<string, string> = state ? { 'If-Match': tag! } : { 'If-None-Match': '*' };
-      const result = await request({ method: 'PUT', body: await encrypt(local, password),
+      const body = await encrypt(local, password);
+      await guardCurrent?.();
+      const result = await request({ method: 'PUT', body,
         headers: { ...headers, ...guard, 'Content-Type': 'application/json' } });
       if (result.status === 412) throw new Error('远端已变化，请重新比较');
       if (!result.ok) throw new Error('WebDAV 上传失败 ' + result.status);

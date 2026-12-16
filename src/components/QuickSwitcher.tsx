@@ -1,3 +1,5 @@
+import { matchesQuery, parseSearchQuery, type MatchContext } from '../lib/features';
+import { approximate, rankResults } from '../lib/search';
 import React from 'react';
 import type { Bookmark, Group } from '../types';
 import { getHost, groupPath } from '../lib/utils';
@@ -14,6 +16,7 @@ interface Props {
   open: boolean;
   bookmarks: Bookmark[];
   groups: Group[];
+  context: MatchContext;
   commands: SwitcherCommand[];
   onClose: () => void;
   onPickBookmark: (bm: Bookmark) => void;
@@ -30,7 +33,7 @@ type Row =
  * 命令 / 分组 / 书签，↑↓ 选择、Enter 执行、Esc 关闭。
  */
 export default function QuickSwitcher({
-  open, bookmarks, groups, commands, onClose, onPickBookmark, onPickGroup,
+  open, bookmarks, groups, context, commands, onClose, onPickBookmark, onPickGroup,
 }: Props) {
   const [q, setQ] = React.useState('');
   const [idx, setIdx] = React.useState(0);
@@ -51,7 +54,7 @@ export default function QuickSwitcher({
   const { rows, totalMatches } = React.useMemo(() => {
     if (!open) return { rows: [], totalMatches: 0 };
     const query = q.trim().toLowerCase();
-    const match = (text: string) => !query || text.toLowerCase().includes(query);
+    const match = (text: string) => !query || text.toLowerCase().includes(query) || approximate(text, query);
     const out: Row[] = [];
     let total = 0;
     commands.forEach((c) => {
@@ -68,17 +71,14 @@ export default function QuickSwitcher({
         total += 1;
       }
     });
-    for (const bm of bookmarks) {
-      if (match(`${bm.title} ${bm.url}`)) {
-        total += 1;
-        // 列表最多展示 10 条书签，但 totalMatches 反映真实命中数
-        if (out.filter((r) => r.kind === 'bm').length < 10) {
-          out.push({ kind: 'bm', id: `b-${bm.id}`, bm });
-        }
-      }
+    const parsed = parseSearchQuery(query);
+    const matches = query ? bookmarks.filter(b => matchesQuery(b, parsed, context)) : bookmarks;
+    total += matches.length;
+    for (const bm of rankResults(matches, parsed.terms).slice(0, 10)) {
+      out.push({ kind: 'bm', id: `b-${bm.id}`, bm });
     }
     return { rows: out.slice(0, 14), totalMatches: total };
-  }, [open, q, commands, groups, bookmarks]);
+  }, [open, q, commands, groups, bookmarks, context]);
 
   // 输入变化后光标回到第一项；结果数量变化（如零结果）时把索引夹回合法范围
   React.useEffect(() => setIdx(0), [q]);
