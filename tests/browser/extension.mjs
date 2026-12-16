@@ -97,9 +97,17 @@ test('upgrade protects private folders in search, HTML and complete exports', as
 async function addBookmark(page, url, title) {
   await page.locator('.topbar').getByLabel('添加书签', { exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '添加书签' });
-  await dialog.getByPlaceholder('https://example.com').fill(url);
-  await dialog.getByPlaceholder('给书签起个名字').fill(title);
-  await dialog.getByRole('button', { name: '添加书签' }).click();
+  const address = dialog.getByPlaceholder('https://example.com');
+  const name = dialog.getByPlaceholder('给书签起个名字');
+  // 等待弹窗完成初始聚焦，避免输入网址时焦点被转移到标题栏。
+  await dialog.locator('input[placeholder="给书签起个名字"]:focus').waitFor();
+  await address.fill(url);
+  await name.fill(title);
+  assert.equal(await address.inputValue(), url);
+  assert.equal(await name.inputValue(), title);
+  await name.press('Enter');
+  await dialog.waitFor({ state: 'detached' });
+  await page.getByText(title, { exact: true }).waitFor();
 }
 
 test('Chrome quota failure survives closing the page and both recovery paths restore data', async t => {
