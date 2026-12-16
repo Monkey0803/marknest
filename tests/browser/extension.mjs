@@ -771,6 +771,14 @@ async function captureFixture(t) {
   return { page, open };
 }
 
+async function waitForRestoredTabs(page, url, count) {
+  // Chrome can match a pending navigation even while status is complete and url is empty.
+  await page.waitForFunction(async ({ url, count }) => {
+    const tabs = await chrome.tabs.query({ url });
+    return tabs.length === count && tabs.every(t => t.url && !t.pendingUrl && t.status === 'complete');
+  }, { url, count }, { polling: 50 });
+}
+
 test('work sessions persist, restore grouped and pinned tabs and skip existing URLs', async t => {
   const { page, open } = await captureFixture(t);
   await open('keep');
@@ -800,6 +808,7 @@ test('work sessions persist, restore grouped and pinned tabs and skip existing U
   const row = page.locator('.session-row').filter({ hasText: 'Project Q' });
   await row.getByText('恢复会话').click();
   await page.getByText('已打开 3 页 · 跳过 1 页 · 失败 0 页', { exact: true }).waitFor();
+  await waitForRestoredTabs(page, 'https://capture.test/*', 4);
   const result = await page.evaluate(async () => {
     const tabs = await chrome.tabs.query({ url: 'https://capture.test/*' });
     const grouped = tabs.filter(t => t.groupId >= 0);
@@ -888,10 +897,10 @@ test('unmodified extension saves and restores separate windows without optional 
   }, windows);
   await page.getByText('恢复会话', { exact: true }).click();
   await page.getByText('已打开 2 页 · 跳过 0 页 · 失败 0 页', { exact: true }).waitFor();
-  await page.waitForFunction(async () => {
+  await waitForRestoredTabs(page, 'https://session.test/*', 2);
+  const restored = await page.evaluate(async () => {
     const tabs = await chrome.tabs.query({ url: 'https://session.test/*' });
-    return new Set(tabs.map(t => t.windowId)).size === 2 && tabs.every(t => t.status === 'complete');
+    return { windows: new Set(tabs.map(t => t.windowId)).size, urls: tabs.map(t => t.url).sort() };
   });
-  assert.deepEqual(await page.evaluate(async () => (await chrome.tabs.query({ url: 'https://session.test/*' }))
-    .map(t => t.url).sort()), ['https://session.test/Alpha', 'https://session.test/alpha']);
+  assert.deepEqual(restored, { windows: 2, urls: ['https://session.test/Alpha', 'https://session.test/alpha'] });
 });
