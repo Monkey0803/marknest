@@ -259,3 +259,41 @@ test('organizer is independent, responsive and shows duplicate summary', async t
   }
   await center.getByText('智能去重', { exact: true }).waitFor();
 });
+
+test('capture recommends a visible group and tag, switches duplicates to editing, and fits compact panels', async t => {
+  const page = await preview(t);
+  await page.getByRole('button', { name: '添加书签', exact: true }).first().click();
+  const dialog = page.getByRole('dialog', { name: '添加书签' });
+  page.setDefaultTimeout(6000);
+  await dialog.locator('input[placeholder="给书签起个名字"]:focus').waitFor();
+  const address = dialog.getByPlaceholder('https://example.com');
+  await address.fill('https://developer.mozilla.org/new');
+  assert.equal(await address.inputValue(), 'https://developer.mozilla.org/new');
+  await dialog.getByText(/推荐分组 · 开发/).click();
+  await dialog.getByText('推荐标签 · 文档').click();
+  await address.fill('https://github.com/');
+  await dialog.getByText('编辑已有书签').click();
+  await page.getByRole('dialog', { name: '编辑书签' }).waitFor();
+  assert.equal(await page.getByPlaceholder('给书签起个名字').inputValue(), 'GitHub');
+  await page.keyboard.press('Escape');
+  await page.getByLabel('打开导航').click();
+  await page.locator('[data-view="tabs"]').click();
+  await page.locator('.tab-row').first().waitFor();
+  for (const width of [320, 360, 680, 1280]) {
+    await page.setViewportSize({ width, height: 680 });
+    for (const selector of ['.tabs-panel', '.tabs-target', '.tabs-toolbar']) {
+      assert(await page.locator(selector).evaluate(el => el.scrollWidth <= el.clientWidth + 1), selector + ' @ ' + width);
+    }
+  }
+  await page.getByText('当前窗口', { exact: true }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.tab-row').length === 4);
+  await page.getByLabel('筛选标签页', { exact: true }).fill('Figma');
+  await page.getByText('工作会话', { exact: true }).click();
+  await page.getByText('保存当前范围 · 1 页').waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByText(/批量收藏 · 新增 1 页/).click();
+  const batch = page.getByRole('dialog', { name: '批量收藏预览' });
+  await batch.locator('.review-list input').uncheck();
+  assert(await batch.getByText('确认收藏（0）').isDisabled());
+  await page.keyboard.press('Escape');
+});

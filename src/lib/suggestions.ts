@@ -2,7 +2,7 @@ import { autoTagsFor } from './features';
 import type { AppState, AutoTagRule, Bookmark, Group } from '../types';
 import { getHost } from './utils';
 
-export function suggestGroups(items: Bookmark[], groups: Group[]) {
+export function groupRecommender(items: Bookmark[], groups: Group[]) {
   const byTag = new Map<string, Set<string>>();
   const byHost = new Map<string, Set<string>>();
   const byId = new Map(groups.map(g => [g.id, g]));
@@ -19,21 +19,29 @@ export function suggestGroups(items: Bookmark[], groups: Group[]) {
     ids.add(b.groupId);
     byHost.set(host, ids);
   }
-  const suggestions = new Map<string, Group>();
-  for (const b of items) {
-    if (b.groupId || b.deletedAt || b.archived) continue;
+  return (b: Pick<Bookmark, 'url' | 'tags' | 'title'>) => {
     const ids = byHost.get(getHost(b.url));
     const byTags = new Set(b.tags.flatMap(t => [...(byTag.get(t) ?? [])]));
     const title = b.title.toLowerCase();
     const matches = ids?.size === 1 ? [byId.get([...ids][0])!] :
       byTags.size === 1 ? [byId.get([...byTags][0])!] :
       groups.filter(g => g.name.trim().length >= 2 && title.includes(g.name.trim().toLowerCase()));
-    if (matches.length === 1) suggestions.set(b.id, matches[0]);
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+}
+
+export function suggestGroups(items: Bookmark[], groups: Group[]) {
+  const recommend = groupRecommender(items, groups);
+  const suggestions = new Map<string, Group>();
+  for (const b of items) {
+    if (b.groupId || b.deletedAt || b.archived) continue;
+    const match = recommend(b);
+    if (match) suggestions.set(b.id, match);
   }
   return suggestions;
 }
 
-export function suggestTags(items: Bookmark[], rules: AutoTagRule[]) {
+export function tagRecommender(items: Bookmark[], rules: AutoTagRule[]) {
   const counts = new Map<string, Map<string, number>>();
   for (const b of items) {
     if (b.deletedAt || b.archived) continue;
@@ -43,11 +51,18 @@ export function suggestTags(items: Bookmark[], rules: AutoTagRule[]) {
     for (const tag of b.tags) tags.set(tag, (tags.get(tag) ?? 0) + 1);
     counts.set(host, tags);
   }
+  return (b: Pick<Bookmark, 'url' | 'tags' | 'title'>) => {
+    const site = [...(counts.get(getHost(b.url)) ?? [])].sort((a, b) => b[1] - a[1]).map(([tag]) => tag);
+    return [...new Set([...autoTagsFor(rules, b), ...site])].filter(t => !b.tags.includes(t)).slice(0, 3);
+  };
+}
+
+export function suggestTags(items: Bookmark[], rules: AutoTagRule[]) {
+  const recommend = tagRecommender(items, rules);
   const result = new Map<string, string[]>();
   for (const b of items) {
     if (b.deletedAt || b.archived || b.tags.length) continue;
-    const site = [...(counts.get(getHost(b.url)) ?? [])].sort((a, b) => b[1] - a[1]).map(([tag]) => tag);
-    const tags = [...new Set([...autoTagsFor(rules, b), ...site])].slice(0, 3);
+    const tags = recommend(b);
     if (tags.length) result.set(b.id, tags);
   }
   return result;

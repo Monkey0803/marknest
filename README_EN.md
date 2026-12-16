@@ -16,7 +16,7 @@
   <a href="#installation">Installation</a> ·
   <a href="#features">Features</a> ·
   <a href="#user-guide">User guide</a> ·
-  <a href="docs/releases/v2.5.0.md">Release notes and upgrade guide (Chinese)</a>
+  <a href="docs/releases/v2.6.0.md">Release notes and upgrade guide (Chinese)</a>
 </p>
 
 ![Marknest shows your bookmarks alongside the page you’re browsing](store-assets/out/01-bookmarks.png)
@@ -27,6 +27,7 @@
 | --- | --- |
 | Save a page | Start with the current title and URL, right-click a link to save it, or bookmark several tabs at once. |
 | Find your place | Switch tabs to highlight the matching bookmark in its group. Select 已打开 to return to an open tab. |
+| Resume a project | Save tabs by window or search result and reopen only missing pages. Bookmark selected pages in a new group for long-term use. |
 | Review bookmarks | Open the workspace in a separate tab to browse groups, preview notes and move bookmarks without leaving the list. |
 | Organize a large collection | Drag groups into a hierarchy, edit tags, titles and notes in bulk, and preview duplicates before merging. |
 | Search by pinyin | Type `pgkf` to find 苹果开发者. Matching text is highlighted, and the most relevant results appear first. |
@@ -37,13 +38,13 @@
 
 ## Installation
 
-1. Download the extension ZIP (for example, `marknest-v2.5.0.zip`) from [GitHub Releases](https://github.com/Monkey0803/marknest/releases/latest). Skip the **Source code** archives.
+1. Download the extension ZIP (for example, `marknest-v2.6.0.zip`) from [GitHub Releases](https://github.com/Monkey0803/marknest/releases/latest). Skip the **Source code** archives.
 2. Extract it to a permanent location. Find the folder that directly contains `manifest.json`.
 3. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select that folder.
 
 Open Marknest from Chrome’s Extensions menu. **The extension interface is in Simplified Chinese.** To get started, save the current page (收藏当前页面) or preview your Chrome bookmarks (预览 Chrome 书签) for import.
 
-> **Back up your library before upgrading. Keep the existing extension installed.** Close the side panel and management tab, extract the new files over the old ones, then reload Marknest on the extensions page. Your storage mode stays the same. Upgrading from v2.1.0 or v2.2.0 keeps the same data format. If you are upgrading from v2.0.0, the first local write converts the library to a format that v2.0.0 cannot read. Export a full backup before downgrading. [Upgrade guide in Chinese](docs/releases/v2.5.0.md)
+> **Back up your library before upgrading. Keep the existing extension installed.** Close the side panel and management tab, extract the new files over the old ones, then reload Marknest on the extensions page. Your storage mode stays the same. Versions v2.1.0 through v2.5.0 use the same bookmark format as v2.6.0. If you are upgrading from v2.0.0, the first local write converts the library to a format that v2.0.0 cannot read. Export a full backup before downgrading. [Upgrade guide in Chinese](docs/releases/v2.6.0.md)
 
 <details>
 <summary>Optional download verification on macOS</summary>
@@ -51,7 +52,7 @@ Open Marknest from Chrome’s Extensions menu. **The extension interface is in S
 Download the matching `.zip.sha256` file alongside the ZIP. From that directory, run the following command with your release filename and check for `OK` before extracting.
 
 ```bash
-shasum -a 256 -c marknest-v2.5.0.zip.sha256
+shasum -a 256 -c marknest-v2.6.0.zip.sha256
 ```
 
 </details>
@@ -67,6 +68,18 @@ shasum -a 256 -c marknest-v2.5.0.zip.sha256
 ## User guide
 
 Click **＋** to save the current page. To save several tabs, open 当前标签页, choose which windows to include, and select a destination group under 收藏到. Bulk saves skip existing URLs. For more space, click the expand icon at the top to manage bookmarks in a separate tab.
+
+### Work sessions and page capture (v2.6.0)
+
+| Filter tabs | Preview a session | Edit bookmark details |
+| --- | --- | --- |
+| ![Filter tabs](docs/images/tabs-v2.6.0.png) | ![Preview a session](docs/images/sessions-v2.6.0.png) | ![Edit bookmark details](docs/images/capture-v2.6.0.png) |
+
+- Open 当前标签页, choose the current window or all windows, then optionally filter by title or URL. Open 工作会话 and name the project to save the matching tabs. Expand a saved session to inspect its URLs before restoring.
+- Restore opens missing pages in separate windows, preserving pinned tabs and tab groups where possible. Already open URLs and repeated URLs are skipped. Grant access to tab groups to include names, colors and collapsed states. 查看最近关闭 reads up to 25 entries from Chrome’s recent history on request.
+- Saved sessions stay on this device, outside bookmark backups and WebDAV. They contain titles, URLs and layout information, including any query parameters. They exclude incognito and non-web tabs. Uninstalling removes them.
+- Click the pencil to review a page before saving. Choose 读取网页描述 to grant site access and fill descriptions automatically for future saves on this origin. 关闭本站自动填入 disables the preference. 附加选中文字 appends selected text only on request. Click 已收藏 to edit an existing bookmark.
+- 批量收藏 shows duplicates before saving. Select pages and choose a destination or create a new group in the preview.
 
 ### Management workspace
 

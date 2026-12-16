@@ -1,5 +1,5 @@
 import type { AppState, Bookmark } from '../types';
-import { makeBookmark } from './bookmark';
+import { importUrlKey, makeBookmark } from './bookmark';
 import { BROWSER_EVENTS_KEY, mergeBrowserEvents, type BrowserBmEvent } from './browserSync';
 import { PENDING_ADD_KEY, type PendingAdd } from './storage';
 
@@ -13,13 +13,14 @@ export async function consumeQueues(state: AppState, persist: (next: AppState) =
   if (events.length && state.settings.browserSync.enabled) {
     next = mergeBrowserEvents(state, events).state;
   }
-  const known = new Set(next.bookmarks.filter(b => !b.deletedAt).map(b => b.url));
+  const known = new Set(next.bookmarks.filter(b => !b.deletedAt).map(b => importUrlKey(b.url, next.settings)));
   const additions: Bookmark[] = [];
   for (const item of pending) {
     if (!/^https?:\/\//i.test(item.url)) continue;
     const bm = makeBookmark(item, next.settings, item.createdAt || Date.now());
-    if (known.has(bm.url)) continue;
-    known.add(bm.url);
+    const key = importUrlKey(bm.url, next.settings);
+    if (known.has(key)) continue;
+    known.add(key);
     additions.push(bm);
   }
   if (additions.length) next = { ...next, bookmarks: [...additions, ...next.bookmarks] };

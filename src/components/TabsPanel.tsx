@@ -1,22 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { Bookmark, Group } from '../types';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Bookmark, Group, Settings } from '../types';
 import { colorFromString, getHost } from '../lib/utils';
-import type { NewBookmarkInput } from '../lib/bookmark';
+import { previewTabs, type NewBookmarkInput } from '../lib/bookmark';
 import {
-  IconTabs, IconRefresh, IconPlus, IconCheck, IconExternal, IconSearch, IconClose, IconLocate,
+  IconPencil, IconTabs, IconRefresh, IconPlus, IconCheck, IconExternal, IconSearch, IconClose, IconLocate,
 } from './Icons';
 import GroupPicker from './GroupPicker';
 import SaveToGroupMenu from './SaveToGroupMenu';
 
-interface OpenTab {
-  id: number;
-  title: string;
-  url: string;
-  favIconUrl: string;
-  active: boolean;
-  windowId: number;
-  favBroken?: boolean;
-}
+import { sessionTab, type OpenTab } from '../lib/sessions';
+import SessionDialog from './SessionDialog';
+import TabPreview from './TabPreview';
 
 interface Props {
   searchRef: React.RefObject<HTMLInputElement>;
@@ -25,20 +19,21 @@ interface Props {
   defaultGroupId?: string | null;
   onRequestCreate: (onDone: (group: Group) => void) => void;
   onAddOne: (input: NewBookmarkInput) => void;
-  onAddMany: (inputs: NewBookmarkInput[]) => void;
+  settings: Settings;
+  lookup: (url: string) => Bookmark | undefined;
+  onCapture: (tab: OpenTab, groupId: string | null) => void;
+  onAddMany: (inputs: NewBookmarkInput[], groupName?: string) => void;
   onOpenTab: (tabId: number, windowId?: number) => void;
   /** 在书签库中定位指定网址（当前活动标签行提供入口） */
   onLocate?: (url: string, title?: string) => void;
   onCount?: (n: number) => void;
 }
 
-const normalize = (url: string) => url.replace(/\/+$/, '').toLowerCase();
-
 function TabFavicon({ tab }: { tab: OpenTab }) {
   const [broken, setBroken] = useState(false);
   const color = colorFromString(getHost(tab.url));
   const letter = (tab.title || getHost(tab.url)).charAt(0).toUpperCase();
-  if (tab.favIconUrl && !broken && !tab.favBroken) {
+  if (tab.favIconUrl && !broken) {
     return <img src={tab.favIconUrl} className="tab-favicon" alt="" onError={() => setBroken(true)} />;
   }
   return (
@@ -48,8 +43,10 @@ function TabFavicon({ tab }: { tab: OpenTab }) {
 
 export default function TabsPanel({
   searchRef, bookmarks, groups, defaultGroupId = null, onRequestCreate,
-  onAddOne, onAddMany, onOpenTab, onLocate, onCount,
+  settings, lookup, onCapture, onAddOne, onAddMany, onOpenTab, onLocate, onCount,
 }: Props) {
+  const [session, setSession] = useState<OpenTab[]>();
+  const [batch, setBatch] = useState<OpenTab[]>();
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -61,29 +58,25 @@ export default function TabsPanel({
   // 行内「+」的分组选择菜单：记录被点击的标签页与按钮位置
   const [menu, setMenu] = useState<{ tab: OpenTab; anchor: DOMRect } | null>(null);
 
+  const loadId = useRef(0);
   const load = useCallback(async () => {
+    const id = ++loadId.current;
     setLoading(true);
     setError('');
     try {
       const queryInfo = scope === 'window' ? { currentWindow: true } : {};
       const raw = await chrome.tabs.query(queryInfo);
-      const filtered: OpenTab[] = raw
-        .filter((t) => t.id != null && /^https?:\/\//i.test(t.url || ''))
-        .map((t) => ({
-          id: t.id!,
-          title: t.title || getHost(t.url || ''),
-          url: t.url || '',
-          favIconUrl: t.favIconUrl || '',
-          active: !!t.active,
-          windowId: t.windowId ?? 0,
-        }));
+      if (id !== loadId.current) return;
+      const filtered = raw.flatMap(t => t.id == null ? [] :
+        sessionTab(t).map(tab => ({ ...tab, id: t.id!, favIconUrl: t.favIconUrl || '' })));
       setTabs(filtered);
       onCount?.(filtered.length);
     } catch (err) {
+      if (id !== loadId.current) return;
       console.error('tabs.query failed', err);
       setError('无法读取标签页，请确认已授予「标签页」权限');
     } finally {
-      setLoading(false);
+      if (id === loadId.current) setLoading(false);
     }
   }, [scope, onCount]);
 
@@ -95,13 +88,16 @@ export default function TabsPanel({
   useEffect(() => {
     const changed = () => void load();
     const onUpdated = (_id: number, info: chrome.tabs.TabChangeInfo) => {
-      if (info.url || info.title || info.status === 'complete') changed();
+      if (info.url || info.title || 'groupId' in info || 'pinned' in info || info.status === 'complete') changed();
     };
+    const layout = [chrome.tabs.onMoved, chrome.tabs.onAttached, chrome.tabs.onDetached];
+    layout.forEach(event => event?.addListener(changed));
     chrome.tabs.onActivated.addListener(changed);
     chrome.tabs.onCreated.addListener(changed);
     chrome.tabs.onRemoved.addListener(changed);
     chrome.tabs.onUpdated.addListener(onUpdated);
     return () => {
+      layout.forEach(event => event?.removeListener(changed));
       chrome.tabs.onActivated.removeListener(changed);
       chrome.tabs.onCreated.removeListener(changed);
       chrome.tabs.onRemoved.removeListener(changed);
@@ -109,10 +105,6 @@ export default function TabsPanel({
     };
   }, [load]);
 
-  const existing = useMemo(
-    () => new Set(bookmarks.map((b) => normalize(b.url))),
-    [bookmarks],
-  );
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -125,21 +117,9 @@ export default function TabsPanel({
     });
   }, [tabs, query]);
 
-  const pending = useMemo(
-    () => visible.filter((t) => !existing.has(normalize(t.url))),
-    [visible, existing],
-  );
-
-  const toInput = useCallback(
-    (t: OpenTab): NewBookmarkInput => ({
-      title: t.title,
-      url: t.url,
-      groupId: targetGroupId,
-      tags: [],
-      favicon: t.favIconUrl,
-    }),
-    [targetGroupId],
-  );
+  const pending = useMemo(() => previewTabs(visible, lookup, settings).filter(row => !row.reason),
+    [visible, lookup, settings]);
+  const target = groups.find(g => g.id === targetGroupId);
 
   return (
     <div className="tabs-panel">
@@ -154,6 +134,7 @@ export default function TabsPanel({
             onClick={() => setScope('window')}
           >当前窗口</button>
         </div>
+        <button className="btn btn--ghost btn--sm" disabled={loading} onClick={() => setSession(visible)}>工作会话</button>
         <button className="icon-btn icon-btn--sm" onClick={() => void load()} title="刷新标签页" aria-label="刷新标签页">
           <IconRefresh size={15} />
         </button>
@@ -202,15 +183,15 @@ export default function TabsPanel({
         )}
       </div>
 
-      {pending.length > 0 && (
+      {visible.length > 0 && (
         <button
           className="tabs-import-all"
-          onClick={() => onAddMany(pending.map(toInput))}
+          disabled={loading || !!error}
+          onClick={() => setBatch(visible)}
           title={`收藏目标：${targetGroupId ? groups.find((g) => g.id === targetGroupId)?.name ?? '分组' : '未分组'}，可在上方「收藏到」里修改`}
         >
           <IconPlus size={14} />
-          一键收藏 {pending.length} 个未收藏的标签页到「
-          {targetGroupId ? groups.find((g) => g.id === targetGroupId)?.name ?? '分组' : '未分组'}」
+          批量收藏 · 新增 {pending.length} 页 · 跳过 {visible.length - pending.length} 页
         </button>
       )}
 
@@ -228,7 +209,7 @@ export default function TabsPanel({
           <div className="tabs-state">没有匹配的标签页</div>
         ) : (
           visible.map((tab) => {
-            const saved = existing.has(normalize(tab.url));
+            const saved = lookup(tab.url);
             return (
               <article key={tab.id} className={`tab-row ${tab.active ? 'tab-row--active' : ''}`}>
                 <span
@@ -242,7 +223,7 @@ export default function TabsPanel({
                   <TabFavicon tab={tab} />
                   <span className="tab-row__info">
                     <span className="tab-row__title">
-                      {tab.title}
+                      <span>{tab.title}</span>
                       {tab.active && <em className="tab-row__live">当前</em>}
                     </span>
                     <span className="tab-row__url">{getHost(tab.url)}</span>
@@ -258,10 +239,12 @@ export default function TabsPanel({
                     <IconLocate size={13} />
                   </button>
                 )}
+                {!saved && <button className="icon-btn icon-btn--sm" title="填写收藏详情" aria-label={`填写收藏详情 ${tab.title}`}
+                  onClick={() => onCapture(tab, target?.id ?? null)}><IconPencil size={14} /></button>}
                 {saved ? (
-                  <span className="tab-row__saved" title="已收藏">
+                  <button className="tab-row__saved" onClick={() => onCapture(tab, saved.groupId)} title="编辑已有书签">
                     <IconCheck size={13} /> 已收藏
-                  </span>
+                  </button>
                 ) : (
                   <button
                     className="icon-btn icon-btn--sm tab-row__add"
@@ -289,6 +272,10 @@ export default function TabsPanel({
         )}
       </div>
 
+      {session && <SessionDialog tabs={session} onClose={() => setSession(undefined)} />}
+      {batch && <TabPreview tabs={batch} lookup={lookup} settings={settings}
+        target={{ id: target?.id ?? null, name: target?.name ?? '未分组' }}
+        onSave={onAddMany} onClose={() => setBatch(undefined)} />}
       {menu && (
         <SaveToGroupMenu
           groups={groups}

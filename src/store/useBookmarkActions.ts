@@ -1,3 +1,4 @@
+import type { CapturePreset } from '../lib/pageCapture';
 import { useCallback, useRef, useState } from 'react';
 import type { Bookmark, Group } from '../types';
 import type { BookmarkStore } from './useBookmarkStore';
@@ -11,7 +12,7 @@ export function useBookmarkActions(store: BookmarkStore, showToast: (message: st
   /** 对话框创建成功后的回调（各入口决定自动选中/收藏等后续动作） */
   const groupCreatedHandler = useRef<((group: Group) => void) | null>(null);
   const [bookmarkDialog, setBookmarkDialog] = useState<
-    { editing: Bookmark | null; preset?: { url: string; title: string } } | null
+    { editing: Bookmark | null; preset?: CapturePreset } | null
   >(null);
   const handleSaveBookmark = (data: {
     title: string; url: string; description: string; groupId: string | null; tags: string[];
@@ -54,8 +55,8 @@ export function useBookmarkActions(store: BookmarkStore, showToast: (message: st
     showToast(bm ? '已从标签页收藏' : '同步空间不足：该书签未能保存，请先清理或备份数据');
   };
 
-  const handleAddManyFromTabs = async (inputs: NewBookmarkInput[]) => {
-    const n = await store.addBookmarks(inputs);
+  const handleAddManyFromTabs = async (inputs: NewBookmarkInput[], groupName?: string) => {
+    const n = await store.addBookmarks(inputs, groupName);
     if (n > 0) showToast(`已收藏 ${n} 个标签页`);
     else if (n < 0) {
       showToast('同步空间不足：本次批量收藏会超出 100 KB 上限，请先导出备份并清理书签');

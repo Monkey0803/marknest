@@ -1874,3 +1874,23 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .dav-review > div { border-top: 1px solid var(--line); padding: 8px 0; }
 .dav-review p { margin: 4px 0; font-size: 12px; color: var(--ink-2); }
 .storage-tools select { max-width: 100%; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); color: inherit; padding: 6px; }
+
+.session-form { display: grid; min-width: 0; border: 0; padding: 0; gap: 10px; }
+.session-form > *, .session-row { min-width: 0; overflow-wrap: anywhere; }
+.session-form > strong { margin-top: 4px; font-size: 14px; color: var(--ink); }
+.session-row { border: 1px solid var(--line); border-radius: var(--r-sm); padding: 12px 14px 4px; }
+.session-row summary { cursor: pointer; font-weight: 600; }
+.session-row ol { padding-left: 22px; max-height: 24vh; overflow: auto; }
+.session-row small, .capture-tools small { display: block; font-size: 12px; color: var(--muted); line-height: 1.6; }
+.capture-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.capture-tools:empty { display: none; }
+.capture-tools .chip { overflow-wrap: anywhere; white-space: normal; }
+.tabs-toolbar { flex-wrap: wrap; }
+.tabs-toolbar .tabs-scope { margin-right: auto; }
+.tab-row__title > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tab-row .tab-row__saved { cursor: pointer; border: 0; background: transparent; border-radius: 5px; padding: 5px; }
+.tab-row__saved:hover { background: var(--accent-soft); }
+.bookmark-editor .field { margin-bottom: 0; }
+.bookmark-editor .modal__actions { flex-shrink: 0; padding: 12px 16px; border-top: 1px solid var(--line); }
+.bookmark-editor .modal__body { gap: 12px; }
+.bookmark-editor .modal__body > * { flex-shrink: 0; }

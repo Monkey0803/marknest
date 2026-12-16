@@ -2,9 +2,10 @@
   "manifest_version": 3,
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0Mgsx5lnlzmCDUnYpIxivyTCgCeoUf925B5ecljpyeurwAoNBZ7JYBw2SLRHYSMa1RdNze0a88oZiNpT8imj7cydDCOKCHE7TTxVWtFAWqyzEPoA39EjnvonWQinGofFmjTjxtWaUZnt1NM6XUvifywYH4pAsFSvvjbJ3wIY2HSh0QSu8qIOPHlUzBiomxW8qAocioBJLEocYYNiBpIIrWRmSCx7cxypBkN4jDxkoMndIheVNvKW273G/wteIYyRMPLswxyhJNbecA9bCIOl+H8tpGRcR6vq2fMzijg66zq9oDaja9sW5wExDFnCUgAm/0bSRyD0bLIrz8xS40j01QIDAQAB",
   "name": "Marknest · 书签管家",
-  "version": "2.5.0",
-  "description": "在侧边栏搜索、分组和整理书签。支持 Chrome 同步、本机大容量存储、加密备份与 WebDAV 手动同步。",
-  "optional_host_permissions": ["https://*/*"],
+  "version": "2.6.0",
+  "description": "在侧边栏搜索、分组和整理书签。支持 Chrome 同步、本机大容量存储、会话恢复、加密备份与 WebDAV 双向同步。",
+  "optional_permissions": ["sessions", "tabGroups", "scripting"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
   "permissions": [
     "storage",
     "tabs",

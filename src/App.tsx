@@ -1,3 +1,4 @@
+import { bookmarkIndex } from './lib/bookmark';
 import { useDav } from './lib/useDav';
 import { rankResults } from './lib/search';
 import BookmarkDetails from './components/BookmarkDetails';
@@ -318,9 +319,10 @@ function Library({ store }: { store: BookmarkStore }) {
    * 浏览器扩展里最高频的动作是收藏当前页，所以只要当前有 http(s) 标签页，
    * 就先把它的网址与标题填进去，用户只需补分组/标签（或直接回车保存）。
    */
+  const lookupSaved = useMemo(() => bookmarkIndex(visibleBookmarks, settings), [visibleBookmarks, settings]);
   const openAddDialog = useCallback(() => {
-    const open = (preset?: { url: string; title: string }) =>
-      setBookmarkDialog({ editing: null, preset });
+    const open = (preset?: { url: string; title: string; tabId?: number }) =>
+      setBookmarkDialog({ editing: preset ? lookupSaved(preset.url) ?? null : null, preset });
     const tabsApi = (globalThis as { chrome?: typeof chrome }).chrome?.tabs;
     if (!tabsApi?.query) {
       open();
@@ -332,11 +334,11 @@ function Library({ store }: { store: BookmarkStore }) {
         const tab = list?.[0];
         const url = tab?.url ?? '';
         // 空白页 / 扩展页 / chrome:// 没有收藏价值，退回空表单
-        if (tab && /^https?:/i.test(url)) open({ url, title: tab.title ?? '' });
+        if (tab && !tab.incognito && /^https?:/i.test(url)) open({ url, title: tab.title ?? '', tabId: tab.id });
         else open();
       })
       .catch(() => open());
-  }, []);
+  }, [lookupSaved, setBookmarkDialog]);
 
   // 选中嵌套分组时自动展开其所有父级，避免「选中项看不见」
   const expandAncestors = useCallback((activeGroup: string) => {
@@ -1754,7 +1756,10 @@ function Library({ store }: { store: BookmarkStore }) {
             <TabsPanel
               searchRef={searchRef}
               bookmarks={visibleBookmarks}
-              groups={groups}
+              groups={visibleGroups}
+              settings={settings}
+              lookup={lookupSaved}
+              onCapture={(tab, groupId) => setBookmarkDialog({ editing: lookupSaved(tab.url) ?? null, preset: { url: tab.url, title: tab.title, tabId: tab.id, groupId } })}
               defaultGroupId={isRealGroup(activeGroup) ? activeGroup : null}
               onRequestCreate={requestCreateGroup}
               onAddOne={handleAddFromTab}
@@ -1892,7 +1897,11 @@ function Library({ store }: { store: BookmarkStore }) {
       {/* 弹窗层 */}
       <BookmarkDialog
         open={bookmarkDialog !== null}
-        groups={groups}
+        groups={visibleGroups}
+        bookmarks={visibleBookmarks}
+        settings={settings}
+        lookup={lookupSaved}
+        onEditExisting={editing => setBookmarkDialog({ editing })}
         editing={bookmarkDialog?.editing ?? null}
         preset={bookmarkDialog?.preset ?? null}
         tagSuggestions={allTags}

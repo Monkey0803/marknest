@@ -3,7 +3,7 @@ import { applyBatch, type BatchChange } from '../lib/batch';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { AppState, Bookmark, Group, Settings, SortMode, ThemeMode, ViewMode } from '../types';
 import { validateState } from '../lib/storage';
-import { makeBookmark, type NewBookmarkInput } from '../lib/bookmark';
+import { importUrlKey, makeBookmark, type NewBookmarkInput } from '../lib/bookmark';
 import { capacity } from '../lib/imports';
 import { accessibleLibrary, updateTrash } from '../lib/visibility';
 import { uid } from '../lib/utils';
@@ -22,16 +22,29 @@ export function useBookmarkStore() {
   const { commit } = controller;
   useEffect(controller.start, [controller]);
 
-  const addItems = useCallback(async (inputs: NewBookmarkInput[]) => {
+  const addItems = useCallback(async (inputs: NewBookmarkInput[], groupName?: string) => {
     if (!inputs.length) return [];
     const now = Date.now();
-    const { settings } = controller.getSnapshot().state;
-    const items = inputs.map((input, i) => makeBookmark(input, settings, now + i));
+    const group: Group | undefined = groupName?.trim() ? {
+      id: uid(), name: groupName.trim(), createdAt: now, order: now, color: '#6a9bcc', parentId: null,
+    } : undefined;
     // 压缩预检期间可能收到其他窗口的更新，始终针对同一个基线检查并提交。
     for (;;) {
       const { state, device, blocked } = controller.getSnapshot();
       if (blocked) return null;
-      const next = { ...state, bookmarks: [...items, ...state.bookmarks] };
+      const { settings } = state;
+      const visible = settings.pinHash ? accessibleLibrary(state, new Set()).visibleBookmarks : state.bookmarks;
+      const known = new Set(visible.filter(b => !b.deletedAt).map(b => importUrlKey(b.url, settings)));
+      const items = inputs.flatMap((input, i) => {
+        const key = importUrlKey(input.url, settings);
+        if (known.has(key)) return [];
+        known.add(key);
+        return [makeBookmark(group ? { ...input, groupId: group.id } : input, settings, now + i)];
+      });
+      if (!items.length) return [];
+      if (!group && items.some(b => b.groupId && !state.groups.some(g => g.id === b.groupId))) return null;
+      const next = { ...state, groups: group ? [...state.groups, group] : state.groups,
+        bookmarks: [...items, ...state.bookmarks] };
       if (!device) {
         const check = await capacity(next, false);
         if (controller.getSnapshot().state !== state) continue;
@@ -49,8 +62,8 @@ export function useBookmarkStore() {
   const addBookmark = useCallback(async (input: NewBookmarkInput): Promise<Bookmark | null> =>
     (await addItems([input]))?.[0] ?? null, [addItems]);
 
-  const addBookmarks = useCallback(async (inputs: NewBookmarkInput[]) =>
-    (await addItems(inputs))?.length ?? -1, [addItems]);
+  const addBookmarks = useCallback(async (inputs: NewBookmarkInput[], groupName?: string) =>
+    (await addItems(inputs, groupName))?.length ?? -1, [addItems]);
 
   const updateBookmark = useCallback(
     (id: string, patch: Partial<Bookmark>) => {

@@ -1,7 +1,7 @@
 {
   "name": "marknest",
   "private": true,
-  "version": "2.5.0",
+  "version": "2.6.0",
   "type": "module",
   "description": "Marknest - 支持 Chrome 同步与本机存储的侧边栏书签管理器",
   "scripts": {

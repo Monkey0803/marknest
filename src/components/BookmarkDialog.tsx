@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import type { Bookmark, Group } from '../types';
+import { autoDescription, disableDescription, capturePage, type CapturePreset } from '../lib/pageCapture';
+import { groupRecommender, tagRecommender } from '../lib/suggestions';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { Bookmark, Group, Settings } from '../types';
 import { getHost, isValidUrl, normalizeUrl } from '../lib/utils';
 import { useModalFocus } from '../lib/useModalFocus';
 import { IconClose, IconTag } from './Icons';
@@ -10,7 +12,11 @@ interface Props {
   groups: Group[];
   editing: Bookmark | null;
   /** 新建时预填的内容（通常来自当前活动标签页） */
-  preset?: { url: string; title: string } | null;
+  preset?: CapturePreset | null;
+  bookmarks: Bookmark[];
+  settings: Settings;
+  lookup: (url: string) => Bookmark | undefined;
+  onEditExisting: (b: Bookmark) => void;
   /** 已有标签，用于输入时联想，避免同义标签越积越多 */
   tagSuggestions?: string[];
   defaultGroupId?: string | null;
@@ -28,7 +34,7 @@ interface Props {
 export default function BookmarkDialog({
   open,
   groups,
-  editing,
+  editing, bookmarks, settings, lookup, onEditExisting,
   preset = null,
   tagSuggestions = [],
   defaultGroupId = null,
@@ -42,25 +48,58 @@ export default function BookmarkDialog({
   const [groupId, setGroupId] = useState<string>('');
   const [tagInput, setTagInput] = useState('');
   const [tags, setTags] = useState<string[]>([]);
+  const [automatic, setAutomatic] = useState(false);
+  const [captureNote, setCaptureNote] = useState('');
+  const request = useRef(0);
   const [error, setError] = useState('');
   const [urlTouched, setUrlTouched] = useState(false);
   const titleRef = useRef<HTMLInputElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
   useModalFocus(open, modalRef, onClose);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     setTitle(editing?.title ?? preset?.title ?? '');
     setUrl(editing?.url ?? preset?.url ?? '');
     setDescription(editing?.description ?? '');
-    setGroupId(editing?.groupId ?? defaultGroupId ?? '');
+    setGroupId(editing ? editing.groupId ?? '' : preset?.groupId ?? defaultGroupId ?? '');
+    setCaptureNote('');
+    setAutomatic(!!preset && autoDescription(preset.url));
     setTags(editing?.tags ?? []);
     setTagInput('');
     setError('');
     setUrlTouched(false);
-    setTimeout(() => titleRef.current?.focus(), 30);
+    const timer = setTimeout(() => titleRef.current?.focus(), 30);
+    const token = ++request.current;
+    if (!editing && preset?.tabId != null) {
+      void capturePage(preset.tabId, preset.url, 'auto').then(text => {
+        if (text && token === request.current) setDescription(old => old || text);
+      }).catch(() => {});
+    }
+    return () => { request.current++; clearTimeout(timer); };
   }, [open, editing, defaultGroupId, preset]);
 
+  const duplicate = open && !editing && isValidUrl(url) ? lookup(normalizeUrl(url)) : undefined;
+  const suggest = useMemo(() => open && !editing ? {
+    group: groupRecommender(bookmarks, groups), tags: tagRecommender(bookmarks, settings.autoTagRules),
+  } : undefined, [open, editing, bookmarks, groups, settings.autoTagRules]);
+  const draft = { url: normalizeUrl(url), title, tags };
+  const recommendations = suggest && !duplicate && isValidUrl(url)
+    ? { group: suggest.group(draft), tags: suggest.tags(draft) } : undefined;
+  const read = async (mode: 'description' | 'selection') => {
+    if (preset?.tabId == null || preset.url !== url) return;
+    const token = ++request.current;
+    setCaptureNote('正在读取…');
+    try {
+      const text = await capturePage(preset.tabId, url, mode);
+      if (token !== request.current) return;
+      if (mode === 'description') setAutomatic(autoDescription(url));
+      if (text) setDescription(old => old.includes(text) ? old : [old, text].filter(Boolean).join('\n'));
+      setCaptureNote(text ? (mode === 'selection' ? '已附加选中文字' : '已读取描述，以后在此站点自动填入') : '未找到对应内容');
+    } catch {
+      if (token === request.current) setCaptureNote('无法读取，请确认网页未跳转并允许访问该站点');
+    }
+  };
   if (!open) return null;
 
   const addTag = () => {
@@ -86,6 +125,7 @@ export default function BookmarkDialog({
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     setUrlTouched(true);
+    if (duplicate) { onEditExisting(duplicate); return; }
     if (!url.trim() || !isValidUrl(url)) {
       setError(url.trim() ? '请输入有效的网址（例如 example.com）' : '请填写网址');
       return;
@@ -107,7 +147,7 @@ export default function BookmarkDialog({
       <div
         ref={modalRef}
         tabIndex={-1}
-        className="modal"
+        className="modal bookmark-editor"
         role="dialog"
         aria-modal="true"
         aria-label={editing ? '编辑书签' : '添加书签'}
@@ -120,7 +160,7 @@ export default function BookmarkDialog({
           </button>
         </div>
 
-        <form onSubmit={submit} className="modal__body">
+        <form id="bookmark-editor-form" onSubmit={submit} className="modal__body">
           <label className="field">
             <span className="field__label">网址</span>
             <input
@@ -128,6 +168,8 @@ export default function BookmarkDialog({
               value={url}
               onChange={(e) => {
                 const next = e.target.value;
+                request.current++;
+                setCaptureNote('');
                 setUrl(next);
                 // 输入已合法时即时清除提交残留的错误提示
                 if (error && isValidUrl(next)) setError('');
@@ -146,6 +188,7 @@ export default function BookmarkDialog({
             )}
           </label>
 
+          {duplicate && <div className="notice" role="status">已收藏「{duplicate.title}」。打开编辑后可修改原书签。</div>}
           <label className="field">
             <span className="field__label">标题</span>
             <input
@@ -168,6 +211,23 @@ export default function BookmarkDialog({
             />
           </label>
 
+          {preset?.tabId != null && preset.url === url && <div className="capture-tools">
+            <button type="button" className="btn btn--ghost btn--sm" onClick={() => read('description')}>读取网页描述</button>
+            <button type="button" className="btn btn--ghost btn--sm" onClick={() => read('selection')}>附加选中文字</button>
+            {automatic && <button type="button" className="btn btn--ghost btn--sm" onClick={() => {
+              request.current++;
+              disableDescription(url);
+              setAutomatic(false);
+              setCaptureNote('已关闭本站自动填入');
+            }}>关闭本站自动填入</button>}
+            <small role="status">{captureNote || '授权读取描述后，同站点新收藏会自动填入。选中文字仅在点击时读取。'}</small>
+          </div>}
+          {recommendations && <div className="capture-tools">
+            {recommendations.group && recommendations.group.id !== groupId &&
+              <button type="button" className="chip" onClick={() => setGroupId(recommendations.group!.id)}>推荐分组 · {recommendations.group.name}</button>}
+            {recommendations.tags.map(t => <button type="button" key={t} className="chip"
+              onClick={() => addTagValue(t)}>推荐标签 · {t}</button>)}
+          </div>}
           <div className="field">
             <span className="field__label">分组</span>
             <GroupPicker
@@ -228,13 +288,13 @@ export default function BookmarkDialog({
             )}
           </div>
 
-          <div className="modal__actions">
-            <button type="button" className="btn btn--ghost" onClick={onClose}>取消</button>
-            <button type="submit" className="btn btn--primary">
-              {editing ? '保存修改' : '添加书签'}
-            </button>
-          </div>
         </form>
+        <div className="modal__actions">
+          <button type="button" className="btn btn--ghost" onClick={onClose}>取消</button>
+          <button type="submit" form="bookmark-editor-form" className="btn btn--primary">
+            {editing ? '保存修改' : duplicate ? '编辑已有书签' : '添加书签'}
+          </button>
+        </div>
       </div>
     </div>
   );

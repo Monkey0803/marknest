@@ -33,3 +33,29 @@ export function makeBookmark(input: NewBookmarkInput, settings: AppState['settin
 export function importUrlKey(url: string, settings: AppState['settings']) {
   return bookmarkUrl(url, settings).replace(/^([^?#]*?)\/+([?#]|$)/, '$1$2');
 }
+
+export function bookmarkIndex(items: Bookmark[], settings: AppState['settings']) {
+  let index: Map<string, Bookmark> | undefined;
+  return (url: string) => {
+    if (!index) {
+      index = new Map();
+      for (const b of items) {
+        if (b.deletedAt) continue;
+        const key = importUrlKey(b.url, settings);
+        if (!index.has(key)) index.set(key, b);
+      }
+    }
+    return index.get(importUrlKey(url, settings));
+  };
+}
+
+export function previewTabs<T extends { url: string }>(tabs: T[], lookup: (url: string) => Bookmark | undefined,
+  settings: AppState['settings']) {
+  const seen = new Set<string>();
+  return tabs.map(tab => {
+    const key = importUrlKey(tab.url, settings);
+    const reason = lookup(tab.url) ? '已收藏' : seen.has(key) ? '重复标签页' : '';
+    seen.add(key);
+    return { tab, reason };
+  });
+}

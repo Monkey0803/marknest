@@ -1,14 +1,26 @@
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { cp, mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { watchSnapshots } from './storage.js';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
 
-async function launchExtension(t, localServer) {
+async function launchExtension(t, localServer, grantCapture = false) {
+  let path = resolve('dist');
+  if (grantCapture) {
+    // Headless Chrome has no interactive permission bubble. Pre-grant the test origin only.
+    path = await mkdtemp(resolve(tmpdir(), 'marknest-capture-'));
+    t.after(() => rm(path, { recursive: true, force: true }));
+    await cp('dist', path, { recursive: true });
+    const manifest = JSON.parse(await readFile(path + '/manifest.json', 'utf8'));
+    manifest.permissions.push(...manifest.optional_permissions);
+    delete manifest.optional_permissions;
+    manifest.host_permissions = ['https://capture.test/*'];
+    await writeFile(path + '/manifest.json', JSON.stringify(manifest));
+  }
   // Empty userDataDir gives this test a disposable Chrome profile.
   const context = await chromium.launchPersistentContext('', {
     channel: process.env.MARKNEST_BROWSER || 'chrome',
@@ -20,7 +32,7 @@ async function launchExtension(t, localServer) {
   t.after(() => context.close());
   await context.route(/^https?:/, route => localServer && route.request().url() === localServer ? route.continue() : route.abort());
   const session = await context.browser().newBrowserCDPSession();
-  const { id } = await session.send('Extensions.loadUnpacked', { path: resolve('dist') });
+  const { id } = await session.send('Extensions.loadUnpacked', { path });
   const page = context.pages()[0];
   return { page, url: 'chrome-extension://' + id + '/options.html' };
 }
@@ -741,4 +753,145 @@ test('two Chrome profiles merge over HTTPS WebDAV, auto-push changes, detect and
   await a.locator('.bookmark-list').getByText('First B').waitFor();
   const storage = await a.evaluate(() => JSON.stringify(localStorage));
   assert(storage.includes(endpoint) && !storage.includes('app-secret') && !storage.includes('test-vault'));
+});
+
+async function captureFixture(t) {
+  const { page, url } = await launchExtension(t, undefined, true);
+  await page.context().route('https://capture.test/**', route => route.fulfill({
+    contentType: 'text/html', body: '<title>Research ' + new URL(route.request().url()).pathname +
+      '</title><meta name="description" content="Page summary"><p>Quoted passage</p>',
+  }));
+  await page.goto(url);
+  await page.locator('.topbar').waitFor();
+  const open = async path => {
+    const target = await page.context().newPage();
+    await target.goto('https://capture.test/' + path);
+    return target;
+  };
+  return { page, open };
+}
+
+test('work sessions persist, restore grouped and pinned tabs and skip existing URLs', async t => {
+  const { page, open } = await captureFixture(t);
+  await open('keep');
+  const one = await open('one'), two = await open('two'), pinned = await open('pin');
+  await page.evaluate(async () => {
+    const pages = await chrome.tabs.query({ url: 'https://capture.test/*' });
+    const groupId = await chrome.tabs.group({ tabIds: pages.filter(t => /\/(one|two)$/.test(t.url)).map(t => t.id) });
+    await chrome.tabGroups.update(groupId, { title: 'Reading', color: 'cyan' });
+    await chrome.tabs.update(pages.find(t => t.url.endsWith('/pin')).id, { pinned: true });
+  });
+  await page.bringToFront();
+  async function sessions() {
+    await page.locator('[data-view="tabs"]').click();
+    await page.locator('.tab-row').first().waitFor();
+    await page.getByText('工作会话', { exact: true }).click();
+  }
+  await sessions();
+  await page.getByText('保存当前范围 · 4 页').waitFor();
+  await page.getByLabel('会话名称').fill('Project Q');
+  await page.getByText('保存会话', { exact: true }).click();
+  await page.getByText('已保存会话', { exact: true }).waitFor();
+  await page.reload();
+  await one.close();
+  await two.close();
+  await pinned.close();
+  await sessions();
+  const row = page.locator('.session-row').filter({ hasText: 'Project Q' });
+  await row.getByText('恢复会话').click();
+  await page.getByText('已打开 3 页 · 跳过 1 页 · 失败 0 页', { exact: true }).waitFor();
+  const result = await page.evaluate(async () => {
+    const tabs = await chrome.tabs.query({ url: 'https://capture.test/*' });
+    const grouped = tabs.filter(t => t.groupId >= 0);
+    const group = await chrome.tabGroups.get(grouped[0].groupId);
+    return [tabs.length, grouped.length, group.title, group.color, tabs.find(t => t.url.endsWith('/pin')).pinned];
+  });
+  assert.deepEqual(result, [4, 2, 'Reading', 'cyan', true]);
+  await row.getByText('恢复会话').click();
+  await page.getByText(/已打开 0 页 · 跳过 4 页/).waitFor();
+  await page.getByText('查看最近关闭').click();
+  await page.getByText(/已读取 Chrome 最近关闭记录|暂无可恢复网页/).waitFor();
+  page.once('dialog', d => d.accept('Renamed'));
+  await row.getByText('重命名').click();
+  const renamed = page.locator('.session-row').filter({ hasText: 'Renamed' });
+  page.once('dialog', d => d.accept());
+  await renamed.getByText('删除', { exact: true }).click();
+  await renamed.waitFor({ state: 'detached' });
+  await page.reload();
+  await sessions();
+  await page.getByText('已保存 · 0').waitFor();
+});
+
+test('page capture reads metadata and selection, previews duplicates and saves a new group atomically', async t => {
+  const { page, open } = await captureFixture(t);
+  await watchSnapshots(page);
+  const source = await open('one');
+  await source.evaluate(() => window.getSelection().selectAllChildren(document.querySelector('p')));
+  await open('two');
+  await open('two');
+  await open('three');
+  await page.bringToFront();
+  await page.locator('[data-view="tabs"]').click();
+  await page.getByText('当前窗口', { exact: true }).click();
+  const first = page.locator('.tab-row').filter({ hasText: 'Research /one' });
+  await first.getByTitle('填写收藏详情').click();
+  await page.getByText('读取网页描述', { exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('textarea')?.value === 'Page summary');
+  await page.getByText('附加选中文字').click();
+  await page.waitForFunction(() => document.querySelector('textarea')?.value === 'Page summary\nQuoted passage');
+  await page.getByRole('dialog').getByRole('button', { name: '添加书签' }).click();
+  await page.waitForFunction(() => window.snapshot?.bookmarks.length === 1);
+  await first.getByTitle('编辑已有书签').click();
+  await page.getByRole('dialog', { name: '编辑书签' }).waitFor();
+  assert.equal(await page.locator('textarea').inputValue(), 'Page summary\nQuoted passage');
+  await page.keyboard.press('Escape');
+  await page.locator('.tab-row').filter({ hasText: 'Research /three' }).getByTitle('填写收藏详情').click();
+  await page.waitForFunction(() => document.querySelector('textarea')?.value === 'Page summary');
+  await page.getByText('关闭本站自动填入', { exact: true }).click();
+  await page.getByText('已关闭本站自动填入', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByText('批量收藏 · 新增 2 页 · 跳过 2 页').click();
+  const preview = page.getByRole('dialog', { name: '批量收藏预览' });
+  assert.equal(await preview.locator('input:disabled').count(), 2);
+  await preview.getByText('将所选网页收藏到新分组').click();
+  await preview.getByPlaceholder('新分组名称').fill('Project bookmarks');
+  await preview.getByText('确认收藏（2）').click();
+  await page.waitForFunction(() => window.snapshot?.bookmarks.length === 3);
+  const snapshot = await page.evaluate(() => window.snapshot);
+  assert.equal(snapshot.groups[0].name, 'Project bookmarks');
+  assert.equal(snapshot.bookmarks.filter(b => b.groupId === snapshot.groups[0].id).length, 2);
+});
+
+test('unmodified extension saves and restores separate windows without optional grants', async t => {
+  const { page, url } = await launchExtension(t);
+  await page.context().route('https://session.test/**', route => route.fulfill({
+    contentType: 'text/html', body: '<title>Session test</title>',
+  }));
+  await page.goto(url);
+  await page.locator('.topbar').waitFor();
+  const windows = await page.evaluate(async () => {
+    const ids = [];
+    for (const path of ['Alpha', 'alpha']) {
+      ids.push((await chrome.windows.create({ url: 'https://session.test/' + path, focused: false })).id);
+    }
+    return ids;
+  });
+  await page.bringToFront();
+  await page.locator('[data-view="tabs"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('.tab-row').length === 2);
+  await page.getByText('工作会话', { exact: true }).click();
+  await page.getByLabel('会话名称').fill('Two windows');
+  await page.getByText('保存会话', { exact: true }).click();
+  await page.getByText('已保存会话', { exact: true }).waitFor();
+  await page.evaluate(async ids => {
+    for (const id of ids) await chrome.windows.remove(id);
+  }, windows);
+  await page.getByText('恢复会话', { exact: true }).click();
+  await page.getByText('已打开 2 页 · 跳过 0 页 · 失败 0 页', { exact: true }).waitFor();
+  await page.waitForFunction(async () => {
+    const tabs = await chrome.tabs.query({ url: 'https://session.test/*' });
+    return new Set(tabs.map(t => t.windowId)).size === 2 && tabs.every(t => t.status === 'complete');
+  });
+  assert.deepEqual(await page.evaluate(async () => (await chrome.tabs.query({ url: 'https://session.test/*' }))
+    .map(t => t.url).sort()), ['https://session.test/Alpha', 'https://session.test/alpha']);
 });
