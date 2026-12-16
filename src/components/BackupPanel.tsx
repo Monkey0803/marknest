@@ -5,7 +5,7 @@ import { isDraft } from '../lib/backups';
 import { downloadFile } from '../lib/utils';
 import { usePinGate } from './PinDialog';
 
-export type Recovery = Pick<BookmarkStore, 'state' | 'backupWarning' | 'sync' | 'backups' | 'blocked' | 'canRestore' | 'retry' | 'resolve'>;
+export type Recovery = Pick<BookmarkStore, 'device' | 'state' | 'backupWarning' | 'sync' | 'backups' | 'blocked' | 'canRestore' | 'retry' | 'resolve'>;
 
 export function exportBackup(state: AppState) {
   const stamp = new Date().toISOString().slice(0, 10);
@@ -18,7 +18,7 @@ function summary(state: AppState) {
 }
 
 export default function BackupPanel({ recovery }: { recovery: Recovery }) {
-  const { state, sync, backups, blocked, canRestore, retry, resolve } = recovery;
+  const { device, state, sync, backups, blocked, canRestore, retry, resolve } = recovery;
   const [selected, setSelected] = useState('');
   const { authorize, dialog } = usePinGate();
   const busy = sync.phase === 'syncing';
@@ -57,19 +57,19 @@ export default function BackupPanel({ recovery }: { recovery: Recovery }) {
               </button>
             ) : (
               <>
-                <p className="hint">{cloudAvailable ? `当前数据 · ${summary(state)}` : '当前云端数据不可用，无法比较数量。'}</p>
+                <p className="hint">{cloudAvailable ? `当前数据 · ${summary(state)}` : '当前数据不可用，无法比较数量。'}</p>
                 <div className="recovery__actions">
                   <button className="btn btn--ghost btn--sm" onClick={() => exportBackup(record.state)}>导出副本 JSON</button>
                   <button className="btn btn--primary btn--sm" disabled={!canRestore || busy || sync.phase === 'local'}
                     onClick={() => {
-                      if (window.confirm('确认使用该副本覆盖当前书签、分组、回收站和设置，并上传至 Chrome 同步存储？')) {
+                      if (window.confirm(device ? '确认用该副本覆盖本机库？' : '确认使用该副本覆盖当前书签、分组、回收站和设置，并上传至 Chrome 同步存储？')) {
                         void resolve(record);
                       }
                     }}>恢复此版本</button>
                   {draft && sync.issue === 'conflict' && (
                     <button className="btn btn--danger btn--sm" onClick={() => {
-                      if (window.confirm('确认放弃这份未同步修改，保留云端版本？')) void resolve(record, true);
-                    }}>保留云端版本</button>
+                      if (window.confirm(device ? '确认放弃这份修改，保留本机库版本？' : '确认放弃这份未同步修改，保留云端版本？')) void resolve(record, true);
+                    }}>{device ? '保留本机库版本' : '保留云端版本'}</button>
                   )}
                   <button className="btn btn--ghost btn--sm" onClick={() => setSelected('')}>收起</button>
                 </div>

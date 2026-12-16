@@ -49,10 +49,10 @@ export default function EmptyState({
     <div className="empty empty--first">
       <div className="empty__art"><IconBookmark size={30} /></div>
       <h2>把书签搬过来</h2>
-      <p>一次性导入 Chrome 里已有的书签，文件夹会原样变成分组；之后用「收藏当前页」随手收新链接。</p>
+      <p>先预览 Chrome 书签和文件夹，确认后导入。也可以从收藏当前页面开始。</p>
       <div className="empty__actions">
         <button className="btn btn--primary" onClick={onImport}>
-          <IconDownload size={15} /> 导入 Chrome 书签
+          <IconDownload size={15} /> 预览 Chrome 书签
         </button>
         <button className="btn btn--ghost" onClick={onSaveCurrent}>
           <IconPlus size={15} /> 收藏当前页面

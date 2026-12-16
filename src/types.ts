@@ -1,4 +1,4 @@
-/** 数据模型定义 —— 所有状态都存于 chrome.storage.sync（跟随 Google 账户同步） */
+/** 数据模型定义 —— 书签库可由 Chrome 同步存储或本机 IndexedDB 持久化 */
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ViewMode = 'grid' | 'list';

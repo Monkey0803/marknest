@@ -4,8 +4,9 @@ import { BROWSER_EVENTS_KEY, mergeBrowserEvents, type BrowserBmEvent } from './b
 import { PENDING_ADD_KEY, type PendingAdd } from './storage';
 
 /** 调用方与后台入队共用写锁。提交后才确认，重放时以网址和浏览器节点 ID 去重。 */
-export async function consumeQueues(state: AppState, persist: (next: AppState) => Promise<void>) {
-  const pending: PendingAdd[] = (await chrome.storage.sync.get(PENDING_ADD_KEY))[PENDING_ADD_KEY] ?? [];
+export async function consumeQueues(state: AppState, persist: (next: AppState) => Promise<void>, device = false) {
+  const queue = device ? chrome.storage.local : chrome.storage.sync;
+  const pending: PendingAdd[] = (await queue.get(PENDING_ADD_KEY))[PENDING_ADD_KEY] ?? [];
   const events: BrowserBmEvent[] = (await chrome.storage.local.get(BROWSER_EVENTS_KEY))[BROWSER_EVENTS_KEY] ?? [];
   if (!pending.length && !events.length) return;
   let next = state;
@@ -25,11 +26,11 @@ export async function consumeQueues(state: AppState, persist: (next: AppState) =
   if (next !== state) await persist(next);
   // 同一浏览器内的入队已由写锁串行化。其他设备仍可能在此期间追加记录。
   if (pending.length) {
-    const current: PendingAdd[] = (await chrome.storage.sync.get(PENDING_ADD_KEY))[PENDING_ADD_KEY] ?? [];
+    const current: PendingAdd[] = (await queue.get(PENDING_ADD_KEY))[PENDING_ADD_KEY] ?? [];
     const remaining = current.filter(item => !pending.some(done =>
       done.createdAt === item.createdAt && done.url === item.url));
-    if (remaining.length) await chrome.storage.sync.set({ [PENDING_ADD_KEY]: remaining });
-    else await chrome.storage.sync.remove(PENDING_ADD_KEY);
+    if (remaining.length) await queue.set({ [PENDING_ADD_KEY]: remaining });
+    else await queue.remove(PENDING_ADD_KEY);
   }
   if (events.length) await chrome.storage.local.remove(BROWSER_EVENTS_KEY);
 }

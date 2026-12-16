@@ -2,9 +2,9 @@ import { canArchive, updateFailures, type LinkCheckResult } from '../lib/health'
 import { applyBatch, type BatchChange } from '../lib/batch';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { AppState, Bookmark, Group, Settings, SortMode, ThemeMode, ViewMode } from '../types';
-import { estimateBytes, SYNC_QUOTA, validateState } from '../lib/storage';
+import { validateState } from '../lib/storage';
 import { makeBookmark, type NewBookmarkInput } from '../lib/bookmark';
-import { mergeBrowserTree } from '../lib/browserImport';
+import { capacity } from '../lib/imports';
 import { accessibleLibrary, updateTrash } from '../lib/visibility';
 import { uid } from '../lib/utils';
 import { SyncController } from './syncController';
@@ -22,47 +22,35 @@ export function useBookmarkStore() {
   const { commit } = controller;
   useEffect(controller.start, [controller]);
 
-  const addBookmark = useCallback(
-    async (input: NewBookmarkInput): Promise<Bookmark | null> => {
-      const bm = makeBookmark(input, controller.getSnapshot().state.settings, Date.now());
-      // 容量预检：超限时拒绝写入，避免整次同步失败
-      const bytes = await estimateBytes({
-        ...controller.getSnapshot().state,
-        bookmarks: [bm, ...controller.getSnapshot().state.bookmarks],
-      });
-      if (bytes > SYNC_QUOTA) {
-        controller.quotaDeny();
-        return null;
-      }
-      commit((prev) => ({ ...prev, bookmarks: [bm, ...prev.bookmarks] }));
-      return bm;
-    },
-    [commit, controller],
-  );
-
-  /** 批量添加书签（单次写入，用于从打开的标签页一键导入）。
-   *  返回：新增条数；-1 表示超出同步容量，本次未写入。 */
-  const addBookmarks = useCallback(
-    async (inputs: NewBookmarkInput[]): Promise<number> => {
-      const now = Date.now();
-      const settings = controller.getSnapshot().state.settings;
-      const items = inputs.map((input, i) => makeBookmark(input, settings, now + i));
-      if (items.length) {
-        // 容量预检：超限时整体拒绝，避免「内存里加了、云端写失败」的静默丢数据
-        const bytes = await estimateBytes({
-          ...controller.getSnapshot().state,
-          bookmarks: [...items, ...controller.getSnapshot().state.bookmarks],
-        });
-        if (bytes > SYNC_QUOTA) {
+  const addItems = useCallback(async (inputs: NewBookmarkInput[]) => {
+    if (!inputs.length) return [];
+    const now = Date.now();
+    const { settings } = controller.getSnapshot().state;
+    const items = inputs.map((input, i) => makeBookmark(input, settings, now + i));
+    // 压缩预检期间可能收到其他窗口的更新，始终针对同一个基线检查并提交。
+    for (;;) {
+      const { state, device, blocked } = controller.getSnapshot();
+      if (blocked) return null;
+      const next = { ...state, bookmarks: [...items, ...state.bookmarks] };
+      if (!device) {
+        const check = await capacity(next, false);
+        if (controller.getSnapshot().state !== state) continue;
+        if (check.error) {
           controller.quotaDeny();
-          return -1;
+          return null;
         }
-        commit((prev) => ({ ...prev, bookmarks: [...items, ...prev.bookmarks] }));
       }
-      return items.length;
-    },
-    [commit, controller],
-  );
+      if (controller.getSnapshot().blocked) return null;
+      commit(() => next);
+      return items;
+    }
+  }, [commit, controller]);
+
+  const addBookmark = useCallback(async (input: NewBookmarkInput): Promise<Bookmark | null> =>
+    (await addItems([input]))?.[0] ?? null, [addItems]);
+
+  const addBookmarks = useCallback(async (inputs: NewBookmarkInput[]) =>
+    (await addItems(inputs))?.length ?? -1, [addItems]);
 
   const updateBookmark = useCallback(
     (id: string, patch: Partial<Bookmark>) => {
@@ -415,16 +403,6 @@ export function useBookmarkStore() {
   const setView = useCallback((view: ViewMode) => setSetting('view', view), [setSetting]);
   const setSort = useCallback((sort: SortMode) => setSetting('sort', sort), [setSetting]);
 
-  /** 批量导入（覆盖当前数据，用于 JSON 导入） */
-  // 读取 Chrome 树期间可能收到同步更新，合并时以控制器最新快照为准。
-  const importBrowserTree = useCallback((tree: chrome.bookmarks.BookmarkTreeNode[]) => {
-    const { state, blocked } = controller.getSnapshot();
-    if (blocked) throw new Error('请先解决同步异常再导入');
-    const result = mergeBrowserTree(state, tree);
-    if (result.state !== state) commit(() => result.state);
-    return result.summary;
-  }, [controller, commit]);
-
   const importData = useCallback(
     (data: AppState) => {
       // 外部 JSON 可能来自旧版本，分组层级需要修复后才能安全渲染
@@ -462,7 +440,7 @@ export function useBookmarkStore() {
     setSetting,
     setPin,
     importData,
-    importBrowserTree,
+    switchMode: controller.switchMode,
     changeArchive,
     recordHealth,
     manifestVersion: chrome.runtime.getManifest().version,

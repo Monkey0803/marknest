@@ -1,6 +1,10 @@
+import { mergeBrowserTree, readBrowserBookmarks } from '../lib/browserImport';
+import { capacity, parseHtml, previewImport, type ImportPreview } from '../lib/imports';
+import StorageTools, { type StorageProps } from './StorageTools';
+import Organize, { type OrganizeProps } from './Organize';
 import { useEffect, useRef, useState } from 'react';
-import type { AppState, Bookmark } from '../types';
-import { exportToHtml, getHost, relativeTime } from '../lib/utils';
+import type { AppState } from '../types';
+import { exportToHtml, relativeTime } from '../lib/utils';
 import { downloadFile } from '../lib/utils';
 import BackupPanel, { exportBackup, type Recovery } from './BackupPanel';
 import { usePinGate } from './PinDialog';
@@ -24,23 +28,17 @@ function readLastExportAt(): number {
   return Number(localStorage.getItem(LAST_EXPORT_KEY)) || 0;
 }
 
-interface Props {
+interface Props extends StorageProps, OrganizeProps {
   recovery: Recovery;
-  open: boolean;
-  state: AppState;
-  /** 面向用户的可见书签（已排除回收站软删项与未解锁私密分组），用于检测/健康统计/导出 */
-  visibleBookmarks: Bookmark[];
-  visibleGroups: AppState['groups'];
+  startImport: boolean;
   /** 重复书签的冗余条数 */
   duplicateCount: number;
   /** 重复组数 */
   duplicateGroupCount: number;
   onClose: () => void;
-  onImportJson: (data: AppState) => void;
-  onImportHtml: (bookmarks: Bookmark[]) => void;
   /** 打开逐组审阅式智能去重对话框 */
   onOpenDedupe: () => void;
-  onImportBrowser: () => Promise<{ imported: number; skipped: number; unsupported?: number; groups?: number }>;
+  onTrash: () => void;
   /** 健康检查里按 id 删除书签（由调用方带撤销提示） */
   onDeleteBookmarks: (ids: string[]) => void;
   /** 套用分组模板：新建缺失的分组，由调用方返回实际创建数 */
@@ -52,39 +50,63 @@ interface Props {
 }
 
 export default function DataDialog({
-  recovery, open, state, visibleBookmarks, visibleGroups, duplicateCount, duplicateGroupCount, onClose, onImportJson, onImportHtml,
-  onOpenDedupe, onImportBrowser, onDeleteBookmarks, onApplyTemplate,
+  recovery, startImport, state, visibleBookmarks, visibleGroups, duplicateCount, duplicateGroupCount, onClose, device, onSwitch, onApply, onArchive,
+  onOpenDedupe, onTrash, onDeleteBookmarks, onApplyTemplate,
   focusHealth, onHealthResult,
 }: Props) {
   const { authorize, dialog } = usePinGate();
   const [message, setMessage] = useState('');
   const [permIssue, setPermIssue] = useState<'permission' | 'unknown' | null>(null);
   const [diag, setDiag] = useState<SyncDiagnostic | null>(null);
+  const files = useRef<HTMLElement>(null);
+  const organize = useRef<HTMLDivElement>(null);
+  const jump = (target: HTMLElement | null) => {
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'start' });
+  };
   const jsonRef = useRef<HTMLInputElement>(null);
   const htmlRef = useRef<HTMLInputElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
-  useModalFocus(open, modalRef, onClose);
+  useModalFocus(true, modalRef, onClose);
 
   useEffect(() => {
-    if (!open) return;
+    if (device) return;
     let alive = true;
     getDiagnostic()
       .then((d) => { if (alive) setDiag(d); })
       .catch(() => { if (alive) setDiag(null); });
     return () => { alive = false; };
-  }, [open]);
+  }, [device]);
 
-  if (!open) return null;
+  const requestId = useRef(0);
+  const [plan, setPlan] = useState<ImportPreview>();
+  const [usage, setUsage] = useState<Awaited<ReturnType<typeof capacity>>>();
+  useEffect(() => {
+    let active = true;
+    capacity(state, device).then(c => { if (active) setUsage(c); }).catch(() => setUsage(undefined));
+    return () => { active = false; };
+  }, [state, device]);
+  useEffect(() => {
+    if (plan || message) modalRef.current?.querySelector('.modal__body')?.scrollTo(0, 0);
+  }, [plan, message]);
+  useEffect(() => {
+    if (startImport) void doImportBrowser();
+  }, [startImport]);
+  const preview = async (next: AppState, source: string, skipped = 0, unsupported = 0) => {
+    const id = ++requestId.current;
+    const candidate = await previewImport(state, next, source, device, skipped, unsupported);
+    if (id !== requestId.current) return;
+    setPlan(candidate);
+    setMessage('');
+  };
 
   const handleJson = async (file: File | undefined) => {
     if (!file) return;
+    setPlan(undefined);
     try {
       const data = JSON.parse(await file.text()) as AppState;
       const checked = validateState(data);
-      authorize([state.settings.pinHash], () => {
-        onImportJson(checked);
-        setMessage(`已导入 ${data.bookmarks.length} 个书签（覆盖当前数据）`);
-      });
+      await preview(checked, 'JSON');
     } catch {
       setMessage('导入失败：JSON 文件格式不正确');
     }
@@ -92,29 +114,10 @@ export default function DataDialog({
 
   const handleHtml = async (file: File | undefined) => {
     if (!file) return;
+    setPlan(undefined);
     try {
-      const text = await file.text();
-      const doc = new DOMParser().parseFromString(text, 'text/html');
-      const links = Array.from(doc.querySelectorAll('a[HREF]'));
-      const now = Date.now();
-      const items: Bookmark[] = links
-        .map((a, i) => {
-          const url = a.getAttribute('HREF') || '';
-          const title = a.textContent?.trim() || getHost(url);
-          let groupId: string | null = null;
-          let parent = a.closest('dl')?.previousElementSibling;
-          if (parent?.tagName === 'H3') {
-            const gname = parent.textContent?.trim() || '';
-            groupId = state.groups.find((g) => g.name === gname)?.id ?? null;
-          }
-          return {
-            id: crypto.randomUUID(), title, url, description: '', groupId, tags: [], favicon: '',
-            createdAt: now + i, updatedAt: now + i, visitedAt: 0, visits: 0, pinned: false, order: now + i,
-          };
-        })
-        .filter((b) => b.url.startsWith('http'));
-      onImportHtml(items);
-      setMessage(`已从 HTML 导入 ${items.length} 个书签`);
+      const { items, unsupported } = parseHtml(await file.text(), { ...state, groups: visibleGroups });
+      await preview({ ...state, bookmarks: [...state.bookmarks, ...items] }, 'HTML', 0, unsupported);
     } catch {
       setMessage('导入失败：HTML 文件格式不正确');
     }
@@ -133,15 +136,12 @@ export default function DataDialog({
   };
 
   const doImportBrowser = async () => {
+    setPlan(undefined);
     setMessage('正在读取浏览器书签…');
     setPermIssue(null);
     try {
-      const { imported, skipped, unsupported = 0, groups: groupCount } = await onImportBrowser();
-      const parts = [`已导入浏览器书签 ${imported} 个`];
-      if (groupCount) parts.push(`新建 ${groupCount} 个分组（保留文件夹层级）`);
-      if (skipped) parts.push(`跳过重复 ${skipped} 个`);
-      if (unsupported) parts.push(`忽略 ${unsupported} 个非网页链接`);
-      setMessage(parts.join('，'));
+      const result = mergeBrowserTree(state, await readBrowserBookmarks());
+      await preview(result.state, 'Chrome', result.summary.skipped, result.summary.unsupported);
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       const noPermission = /MISSING_BOOKMARKS_PERMISSION|permission|权限|undefined|getTree/i.test(detail);
@@ -195,11 +195,39 @@ export default function DataDialog({
           </button>
         </div>
 
-        <div className="modal__body">
-          <BackupPanel recovery={recovery} />
+        <div className="modal__body data-body">
           {message && <div className="notice" role="status">{message}</div>}
+          {plan && <section className="data-section import-preview" role="region" aria-label="导入预览">
+            <h3 className="data-section__title">{plan.source} 导入预览</h3>
+            <p>新增 {plan.added} 条 · 重复 {plan.skipped} 条（{plan.replace ? '保留' : '跳过'}） · 忽略非网页 {plan.unsupported} 条</p>
+            <p>新增分组 {plan.newGroups} 个 · 移除 {plan.removed} 个 · 预计 {(plan.bytes / 1024).toFixed(1)} KB</p>
+            {plan.replace && <p className="quota__tip">将覆盖全部数据和设置，原有 {state.bookmarks.length} 条将替换为 {plan.next.bookmarks.length} 条。请先备份。</p>}
+            {plan.error && <p role="alert">{plan.error}</p>}
+            {plan.base !== state && <p role="alert">书签库已变化，请重新预览。</p>}
+            <button className="btn btn--primary" disabled={!!plan.error || plan.base !== state}
+              onClick={() => authorize([state.settings.pinHash, plan.next.settings.pinHash], () => {
+                if (onApply(plan.base, plan.next, '已导入 ' + plan.source)) setPlan(undefined);
+                else setMessage('数据已变化，请重新预览');
+              })}>确认导入</button>
+            <button className="btn btn--ghost" onClick={() => setPlan(undefined)}>取消导入</button>
+          </section>}
+          <div className="data-quick">
+            <button className="btn btn--primary" onClick={doImportBrowser}><IconDownload size={16} />导入 Chrome 现有书签</button>
+            <button className="btn btn--ghost" onClick={() => jump(files.current)}><IconUpload size={14} />文件导入导出</button>
+            <button className="btn btn--ghost" onClick={() => jump(organize.current)}><IconSparkle size={14} />整理与巡检</button>
+          </div>
+          <p className="hint">导入前可以预览分组、重复网址和预计占用。</p>
+          {usage && <section className="data-section">
+            <h3 className="data-section__title">容量估算</h3>
+            <p className="hint">书签库 {(usage.bytes / 1024).toFixed(1)} KB · 其中设置与映射 {(usage.settings / 1024).toFixed(1)} KB</p>
+            {usage.error && <p className="quota__tip">{usage.error}</p>}
+            <button className="btn btn--ghost btn--sm" onClick={onTrash}>检查回收站</button>
+            {duplicateCount > 0 && <button className="btn btn--ghost btn--sm" onClick={onOpenDedupe}>审阅 {duplicateCount} 条重复书签</button>}
+          </section>}
+          <StorageTools {...{ state, device, onSwitch, preview }} saved={recovery.sync.phase === 'synced'} onExport={markExported} />
+          <BackupPanel recovery={recovery} />
 
-          <section className="data-section">
+          {!device && <section className="data-section">
             <h3 className="data-section__title">同步诊断</h3>
             {diag ? (
               <div className="diag-box">
@@ -261,9 +289,9 @@ export default function DataDialog({
                 ③ 等待 1–2 分钟让 Google 服务器下发变更。ID 不同是最常见的不同步原因。
               </p>
             </div>
-          </section>
+          </section>}
 
-          <section className="data-section">
+          <section ref={files} tabIndex={-1} className="data-section">
             <h3 className="data-section__title">备份与迁移</h3>
             <div className="data-grid">
               <button className="data-action" onClick={() => authorize([state.settings.pinHash], doExportJson)}>
@@ -308,12 +336,7 @@ export default function DataDialog({
             />
           </section>
 
-          <section className="data-section">
-            <h3 className="data-section__title">从浏览器导入</h3>
-            <button className="btn btn--ghost btn--block" onClick={() => void doImportBrowser()}>
-              <IconSparkle size={15} /> 导入 Chrome 现有书签
-            </button>
-            <p className="hint">读取 Chrome 书签栏与其他书签中的链接，自动跳过已存在的网址。</p>
+          <div>
             {permIssue === 'permission' && (
               <div className="notice notice--warn" role="alert">
                 <strong>扩展缺少「书签」权限。</strong>
@@ -328,7 +351,7 @@ export default function DataDialog({
                 读取失败。可先在 Chrome 的「书签管理器」里导出 HTML，再用上面的「导入 HTML」迁移。
               </div>
             )}
-          </section>
+          </div>
 
           <section className="data-section">
             <h3 className="data-section__title">分组模板</h3>
@@ -349,22 +372,25 @@ export default function DataDialog({
             <p className="hint">已存在的同名分组会自动跳过，不会重复创建。</p>
           </section>
 
-          <HealthPanel bookmarks={visibleBookmarks} focus={!!focusHealth}
-            onResult={onHealthResult} onRemove={onDeleteBookmarks} />
+          <div ref={organize} tabIndex={-1} className="data-section">
+            <Organize {...{ state, visibleBookmarks, visibleGroups, onArchive, onApply }} />
+            <HealthPanel bookmarks={visibleBookmarks} focus={!!focusHealth}
+              onResult={onHealthResult} onRemove={onDeleteBookmarks} />
 
-          <section className="data-section">
-            <h3 className="data-section__title">智能去重</h3>
-            {duplicateCount === 0 ? (
-              <p className="hint"><IconSparkle size={13} /> 没有发现重复书签，很整洁。</p>
-            ) : (
-              <div className="dup-box">
-                <p>发现 {duplicateGroupCount} 组重复，共 {duplicateCount} 条冗余。可按网址指纹识别追踪参数、协议与尾斜杠差异，逐组选择保留项并合并标签与备注。</p>
-                <button className="btn btn--primary btn--sm" onClick={onOpenDedupe}>
-                  <IconMerge size={14} /> 打开智能去重
-                </button>
-              </div>
-            )}
-          </section>
+            <section className="data-section">
+              <h3 className="data-section__title">智能去重</h3>
+              {duplicateCount === 0 ? (
+                <p className="hint"><IconSparkle size={13} /> 没有发现重复书签，很整洁。</p>
+              ) : (
+                <div className="dup-box">
+                  <p>发现 {duplicateGroupCount} 组重复，共 {duplicateCount} 条冗余。可按网址指纹识别追踪参数、协议与尾斜杠差异，逐组选择保留项并合并标签与备注。</p>
+                  <button className="btn btn--primary btn--sm" onClick={onOpenDedupe}>
+                    <IconMerge size={14} /> 打开智能去重
+                  </button>
+                </div>
+              )}
+            </section>
+          </div>
         </div>
       </div>
     </div>

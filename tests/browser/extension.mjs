@@ -34,6 +34,7 @@ test('Chrome imports nested bookmarks, persists them and follows browser changes
   });
   await page.locator('[title="数据与整理"]').click();
   await page.getByText('导入 Chrome 现有书签', { exact: true }).click();
+  await page.getByText('确认导入', { exact: true }).click();
   await page.waitForFunction(() => window.snapshot?.bookmarks.length === 1);
   const { bookmarks, groups } = await page.evaluate(() => window.snapshot);
   assert.equal(groups.length, 2);
@@ -204,4 +205,175 @@ test('two offline Chrome windows retain both versions until explicit resolution'
   await Promise.all(windows.map(p => p.locator('[data-bm-id="' + complete.id + '"]').waitFor()));
   assert.deepEqual(await page.evaluate(async () =>
     (await chrome.storage.local.getKeys()).filter(key => key.startsWith('mn:draft:'))), []);
+});
+
+async function changeMode(page, toDevice) {
+  await page.locator('[title="数据与整理"]').click();
+  page.once('dialog', dialog => dialog.accept());
+  await Promise.all([
+    page.waitForEvent('domcontentloaded'),
+    page.getByText(toDevice ? '迁移到本机' : '迁移到 Chrome', { exact: true }).click(),
+  ]);
+  await page.locator('.sync-badge--synced').waitFor();
+  assert.equal(await page.evaluate(async () => (await chrome.storage.local.get('mn:device'))['mn:device']), toDevice);
+}
+
+test('device mode isolates edits, survives reload and returns to Chrome after verification', async t => {
+  const { page, url } = await launchExtension(t);
+  await page.goto(url);
+  await addBookmark(page, 'https://base.test/', 'Base');
+  await page.locator('.sync-badge--synced').waitFor();
+  const cloud = () => page.evaluate(() => chrome.storage.sync.get(null));
+  const before = await cloud();
+  await changeMode(page, true);
+  await addBookmark(page, 'https://local.test/', 'Device only');
+  await page.locator('.sync-badge--synced').waitFor();
+  await page.reload();
+  await page.getByText('Device only', { exact: true }).waitFor();
+  assert.deepEqual(await cloud(), before);
+  await changeMode(page, false);
+  await page.getByText('Device only', { exact: true }).waitFor();
+  assert.notDeepEqual(await cloud(), before);
+});
+
+for (const size of [10000, 30000, 50000]) {
+  test('IndexedDB import, reload and search ' + size, async t => {
+    const { page, url } = await launchExtension(t);
+    page.setDefaultTimeout(90000);
+    await page.goto(url);
+    await changeMode(page, true);
+    await page.locator('[title="数据与整理"]').click();
+    const bookmarks = Array.from({ length: size }, (_, i) => ({
+      id: 'large-' + i, title: 'LargeBook' + i + 'End', url: 'https://large.test/' + i,
+      tags: [], createdAt: i + 1, order: i, groupId: null,
+    }));
+    const start = performance.now();
+    await page.locator('input[accept="application/json,.json"]').setInputFiles({
+      name: 'test.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ bookmarks, groups: [], settings: {} })),
+    });
+    await page.getByText('确认导入', { exact: true }).click();
+    await page.locator('.sync-badge--synced').waitFor();
+    const saved = performance.now();
+    await page.reload();
+    await page.locator('[data-bm-id]').first().waitFor();
+    const loaded = performance.now();
+    await page.locator('.bookmark-list').evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await page.locator('[data-bm-id="large-' + (size - 1) + '"]').waitFor();
+    const search = page.getByLabel('搜索书签', { exact: true });
+    await search.fill('LargeBook42End');
+    await page.locator('[data-bm-id="large-42"]').waitFor();
+    assert.equal(await page.locator('.bm').count(), 1);
+    t.diagnostic(`save ${Math.round(saved-start)} ms, reload ${Math.round(loaded-saved)} ms, scroll + search ${Math.round(performance.now()-loaded)} ms`);
+  });
+}
+
+test('cancel HTML, reject oversized JSON, and preview a protected download', async t => {
+  const { page, url } = await launchExtension(t);
+  await page.goto(url);
+  await page.locator('[title="数据与整理"]').click();
+  const plan = page.getByRole('region', { name: '导入预览' });
+  await page.locator('input[accept="text/html,.html"]').setInputFiles({
+    name: 'test.html', mimeType: 'text/html', buffer: Buffer.from('<a href="https://a.test">A</a><a href="https://a.test/">B</a>'),
+  });
+  await plan.getByText(/新增 1 条 · 重复 1 条/).waitFor();
+  await plan.getByText('取消导入').click();
+  await page.locator('input[accept="application/json,.json"]').setInputFiles({
+    name: 'test.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ bookmarks: [], groups: [], settings: { browserSync: { folderMap: { x: 't'.repeat(9000) } } } })),
+  });
+  await plan.getByRole('alert').waitFor();
+  assert.equal(await plan.getByText('确认导入').isDisabled(), true);
+  await plan.getByText('取消导入').click();
+  assert.deepEqual(await page.evaluate(() => chrome.storage.sync.get(null)), {});
+  await page.locator('.storage-tools summary').click();
+  await page.getByPlaceholder('备份口令').fill('test-only');
+  const download = page.waitForEvent('download');
+  await page.getByText('导出加密备份', { exact: true }).click();
+  const buffer = await readFile(await (await download).path());
+  await page.locator('.storage-tools input[type=file]').setInputFiles({
+    name: 'encrypted.json', mimeType: 'application/json', buffer,
+  });
+  await plan.getByText('加密备份 导入预览').waitFor();
+});
+
+test('migration stops while another editor is open', async t => {
+  const { page, url } = await launchExtension(t);
+  const other = await page.context().newPage();
+  await Promise.all([page.goto(url), other.goto(url)]);
+  await other.locator('.topbar').waitFor();
+  await page.locator('[title="数据与整理"]').click();
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByText('迁移到本机', { exact: true }).click();
+  await page.getByText(/还有其他 Marknest 窗口打开/).waitFor();
+  assert.deepEqual(await page.evaluate(() => chrome.storage.local.get('mn:device')), {});
+});
+
+test('changed Chrome baseline leaves device mode and both libraries intact', async t => {
+  const { page, url } = await launchExtension(t);
+  await page.goto(url);
+  await changeMode(page, true);
+  await addBookmark(page, 'https://mine.test/', 'My local copy');
+  await page.locator('.sync-badge--synced').waitFor();
+  const legacy = JSON.parse(await readFile('tests/fixtures/v1.5.0.json', 'utf8'));
+  await page.evaluate(data => chrome.storage.sync.set(data), legacy.sync);
+  await page.locator('[title="数据与整理"]').click();
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByText('迁移到 Chrome', { exact: true }).click();
+  await page.getByText(/Chrome 版本已变化/).waitFor();
+  assert.deepEqual(await page.evaluate(() => chrome.storage.sync.get(null)), legacy.sync);
+  await page.reload();
+  await page.getByText('My local copy', { exact: true }).waitFor();
+});
+
+test('immediate close after local draft persists offers recovery', async t => {
+  const { page, url } = await launchExtension(t);
+  await page.goto(url);
+  await changeMode(page, true);
+  const next = await page.context().newPage();
+  await page.evaluate(() => {
+    const original = navigator.locks.request.bind(navigator.locks);
+    navigator.locks.request = (name, ...args) => name === 'mn:sync' ? new Promise(() => {}) : original(name, ...args);
+  });
+  await addBookmark(page, 'https://draft.test/', 'Pending device draft');
+  await page.locator('.sync-badge[title^="本地修改待保存"]').waitFor();
+  await page.close();
+  await next.goto(url);
+  await next.locator('.recovery-page').getByText('未同步修改', { exact: true }).waitFor();
+  const draft = next.locator('.recovery__item').filter({ hasText: '未同步修改' });
+  await draft.getByText('查看与恢复').click();
+  next.once('dialog', dialog => dialog.accept());
+  await draft.locator('.btn--primary').click();
+  await next.getByText('Pending device draft', { exact: true }).waitFor();
+});
+
+test('narrow panel links, selected group suggestion and undo', async t => {
+  const { page, url } = await launchExtension(t);
+  await page.setViewportSize({ width: 340, height: 720 });
+  await page.goto(url);
+  await watchSnapshots(page);
+  const open = page.locator('[title="数据与整理"]');
+  await open.click();
+  const body = page.locator('.data-body');
+  assert(await body.evaluate(el => el.scrollWidth === el.clientWidth));
+  assert((await page.locator('.data-quick .btn--primary').boundingBox()).height >= 32);
+  await page.getByText('文件导入导出').click();
+  const bookmarks = [1, 2, 3].map(i => ({
+    id: 'review-' + i, title: 'Item' + i, url: 'https://docs.test/' + i,
+    tags: [], groupId: i === 1 ? 'docs' : null, createdAt: Date.now(), order: i,
+  }));
+  await page.locator('input[accept="application/json,.json"]').setInputFiles({
+    name: 'test.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({
+      bookmarks, groups: [{ name: 'Docs', id: 'docs', parentId: null, order: 1, color: '#123456' }], settings: {},
+    })),
+  });
+  await page.getByText('确认导入', { exact: true }).click();
+  await page.waitForFunction(() => window.snapshot?.bookmarks.length === 3);
+  await open.click();
+  await page.getByText('整理与巡检').click();
+  await page.locator('.bookmark-review label').filter({ hasText: 'Item2' }).locator('input').check();
+  await page.getByText('应用分组（1）').click();
+  await page.waitForFunction(() => window.snapshot.bookmarks.find(b => b.id === 'review-2').groupId === 'docs');
+  assert.equal(await page.evaluate(() => window.snapshot.bookmarks.find(b => b.id === 'review-3').groupId), null);
+  await page.keyboard.press('Control+z');
+  await page.waitForFunction(() => window.snapshot.bookmarks.find(b => b.id === 'review-2').groupId === null);
 });

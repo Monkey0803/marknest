@@ -59,7 +59,7 @@ Marknest · 书签管家
 
 隐私优先
 
-Marknest 不运营任何服务器，不收集个人资料，不申请网站访问权限，不读取浏览历史或 Cookie。你的书签只保存在本机，并通过 Chrome 官方机制同步到你自己的 Google 账户。开发者无法访问你的数据。
+Marknest 不运营任何服务器，不收集个人资料，不读取浏览历史或 Cookie。书签可仅保存在本机，也可通过 Chrome 同步到自己的 Google 账户。手动使用 WebDAV 时才会申请所选 HTTPS 主机权限，传输加密备份。开发者无法访问你的数据。
 
 容量说明
 
@@ -81,7 +81,9 @@ Chrome 的同步存储有容量上限（总量约 100KB、单条约 8KB）。Mar
 |---|---|
 | `storage` | 保存书签、分组和界面偏好，通过 Chrome 在用户自己的设备间同步，并在本机保存完整快照与未同步修改。 |
 | `tabs` | 读取当前已打开标签页的标题、网址和图标，用于识别和切换已打开的书签、侧栏定位当前页面、展示「当前标签页」列表和一键收藏。 |
-| `activeTab` | 在用户主动点击扩展时获取当前标签页信息，用于收藏操作。 |
+| `bookmarks` | 导入与跟随浏览器书签变更。 |
+| `alarms` | 链接检查提醒。 |
+| 可选 HTTPS 主机访问 | 连接用户选择的 WebDAV 主机，手动传输加密副本。 |
 | `windows` | 在「全部窗口」模式下切换到其他窗口的标签时，聚焦目标窗口，使切换可见。 |
 | `contextMenus` | 在网页右键菜单中提供「收藏此页面」快捷入口。 |
 | `sidePanel` | 承载并展示扩展的侧边栏界面。 |
@@ -91,7 +93,9 @@ Chrome 的同步存储有容量上限（总量约 100KB、单条约 8KB）。Mar
 ```
 storage   — Store bookmarks, groups and UI preferences, and sync them across the user's own devices via Chrome's built-in sync.
 tabs      — Read the titles, URLs and favicons of currently open tabs to highlight the active page’s bookmark in the side panel, display open tabs and support one-click saving.
-activeTab — Access the current tab only when the user explicitly activates the extension, for saving bookmarks.
+bookmarks — Import browser bookmarks and follow their changes.
+alarms — Schedule link check reminders.
+Optional HTTPS host access — Transfer encrypted backups to a user-selected WebDAV host on demand.
 windows   — Focus the target browser window when switching to a tab in a different window, so the switch is visible.
 contextMenus — Provide a "Save this page" shortcut in the page context menu.
 sidePanel — Host and display the extension's side panel interface.
@@ -103,7 +107,7 @@ sidePanel — Host and display the extension's side panel interface.
 
 - 是否收集个人身份信息：**否**
 - 是否收集浏览记录 / 网址：**是（有限）** —— 主动收藏的书签网址与标题保存在本地与用户自有 Google 同步空间。侧栏自动定位临时读取当前网址，「当前标签页」列表临时读取已打开标签信息，两者均不保存浏览记录，不发送给开发者。
-- 第三方服务：**仅图标获取** —— 为显示网站图标，会加载站点 favicon.ico 与 Google s2 图标服务，详见隐私政策第 4 节。
+- 第三方服务：**图标、链接检测和用户自选的 WebDAV 服务** —— 为显示网站图标，会加载站点 favicon.ico 与 Google s2 图标服务，详见隐私政策第 4 节。
 - 隐私政策 URL：`（填入你托管 privacy.html 后的公开链接）`
 
 ## 上架前需你补充 / 确认

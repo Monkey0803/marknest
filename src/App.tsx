@@ -1,8 +1,8 @@
 import { invertSelection, selectRange, type BatchChange } from './lib/batch';
 import SearchTools from './components/SearchTools';
 import { useCallback, useEffect, useMemo, useRef, useState, useDeferredValue } from 'react';
-import { sidebarPosition, type OpenPage } from './lib/sidebar';
-import { useActivePage } from './lib/useActivePage';
+import { sidebarPosition } from './lib/sidebar';
+import { useLocation } from './lib/useLocation';
 import { useSidebarLayout } from './lib/useSidebarLayout';
 import BackupPanel from './components/BackupPanel';
 import { usePinGate } from './components/PinDialog';
@@ -29,11 +29,11 @@ import SaveToGroupMenu from './components/SaveToGroupMenu';
 import GroupCreateDialog from './components/GroupCreateDialog';
 import GroupSettingsDialog from './components/GroupSettingsDialog';
 import { PALETTE } from './lib/palette';
-import { loadBrowserFolders, readBrowserBookmarks } from './lib/browserImport';
+import { loadBrowserFolders } from './lib/browserImport';
 import TagDialog from './components/TagDialog';
 import QuickSwitcher from './components/QuickSwitcher';
 import type { SwitcherCommand } from './components/QuickSwitcher';
-import type { NewBookmarkInput } from './lib/bookmark';
+import { useBookmarkActions } from './store/useBookmarkActions';
 import {
   IconSearch, IconPlus, IconGrid, IconList, IconFolder, IconTag,
   IconSun, IconMoon, IconMaximize, IconClock, IconKeyboard,
@@ -54,7 +54,7 @@ import SettingsDialog from './components/SettingsDialog';
 import PinDialog from './components/PinDialog';
 import DedupeDialog, { type DedupeOperation } from './components/DedupeDialog';
 
-type Panel = 'bookmarks' | 'groups' | 'data' | 'shortcuts';
+type Panel = 'import' | 'bookmarks' | 'groups' | 'data' | 'shortcuts';
 
 /** 虚拟视图 id（侧栏快捷入口，非真实分组） */
 const VIRTUAL_VIEWS = new Set(['all', 'ungrouped', 'recent', 'recent-added', 'read-later', 'trash']);
@@ -97,19 +97,11 @@ function Library({ store }: { store: BookmarkStore }) {
   const [panel, setPanel] = useState<Panel | null>(null);
   /** 数据面板打开后是否自动聚焦「书签健康」并检测（死链角标/巡检入口） */
   const [focusHealth, setFocusHealth] = useState(false);
-  const [createGroupOpen, setCreateGroupOpen] = useState(false);
-  /** 新建分组时挂到哪个父分组下（null = 顶层） */
-  const [createParentId, setCreateParentId] = useState<string | null>(null);
   /** 已折叠的分组（默认全部展开） */
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set(initial.collapsed));
   /** 正在拖拽的分组 / 当前拖拽悬停的目标分组（用于侧栏整组移动） */
   const groupDragId = useRef<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | 'root' | null>(null);
-  /** 对话框创建成功后的回调（各入口决定自动选中/收藏等后续动作） */
-  const groupCreatedHandler = useRef<((group: Group) => void) | null>(null);
-  const [bookmarkDialog, setBookmarkDialog] = useState<
-    { editing: Bookmark | null; preset?: { url: string; title: string } } | null
-  >(null);
   /** 侧栏标签过多时的折叠开关 */
   const [tagsExpanded, setTagsExpanded] = useState(false);
   /** 嵌套分组的内联提示（只出现一次，且仅在确实有多个分组时） */
@@ -137,10 +129,7 @@ function Library({ store }: { store: BookmarkStore }) {
   /** 待确认删除的分组 id（删除分组前置提示影响范围） */
   const [pendingDeleteGroupId, setPendingDeleteGroupId] = useState<string | null>(null);
   const { layoutRef, drawerRef, drawerOpen, setDrawerOpen, width: sidebarWidth, separator } = useSidebarLayout(isOptions);
-  /** 高亮与单次滚动请求分离，避免持续高亮干扰键盘导航 */
-  const [locatedId, setLocatedId] = useState<string | null>(null);
-  const [scrollRequest, setScrollRequest] = useState<{ id: string; offset?: number } | null>(initial.anchor ?? null);
-  const locateTimer = useRef<number | undefined>(undefined);
+
   const searchRef = useRef<HTMLInputElement>(null);
   const dragId = useRef<string | null>(null);
   /** 拖拽高亮用 state 驱动：ref 变化不会触发渲染，拖完会残留高亮 */
@@ -199,6 +188,10 @@ function Library({ store }: { store: BookmarkStore }) {
   }, []);
 
   /** 带自定义动作的提示（如「恢复我的版本」） */
+  const { bookmarkDialog, setBookmarkDialog, handleSaveBookmark, createGroupOpen, createParentId,
+    requestCreateGroup, handleGroupCreated, closeGroup, handleAddFromTab, handleAddManyFromTabs, handleOpenTab
+  } = useBookmarkActions(store, showToast, () => setPanel('data'));
+
   const showAction = useCallback((msg: string, label: string, action: () => void) => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     setToast({ text: msg, actionLabel: label, action });
@@ -386,14 +379,12 @@ function Library({ store }: { store: BookmarkStore }) {
     };
   }, [remember, activeGroup, collapsedGroups, settings.rememberSidebar, visibleBookmarks, protectedIds]);
 
-  const locationVersion = useRef(0);
   const revealBookmark = useCallback((bm: Bookmark) => {
     const group = bm.groupId && groups.some((g) => g.id === bm.groupId)
       ? bm.groupId : bm.groupId ? 'all' : 'ungrouped';
     expandAncestors(group);
     setActiveGroup(group);
     setFocusedId(null);
-    setScrollRequest({ id: bm.id });
   }, [groups, expandAncestors]);
 
   const followPaused = view !== 'bookmarks' || activeGroup === 'trash' || query || deferredQuery
@@ -402,66 +393,25 @@ function Library({ store }: { store: BookmarkStore }) {
     || switcherOpen || groupSettingsOpen || pendingDeleteGroupId || drawerOpen || recycleOpen
     || smartFoldersOpen || insightsOpen || dedupeOpen || settingsOpen || batchEditOpen || pinTarget;
 
-  const { active, findOpen } = useActivePage(store.ready);
-  useEffect(() => {
-    if (isOptions) return;
-    locationVersion.current++;
-    window.clearTimeout(locateTimer.current);
-    const bm = active && settings.followMode !== 'off' ? findPage(active.url) : null;
-    setLocatedId(bm?.id ?? null);
-    setScrollRequest(prev => prev?.offset !== undefined ? prev : null);
-    if (settings.followMode !== 'jump' || !bm || followPaused || dragId.current || groupDragId.current ||
-        document.activeElement === searchRef.current || document.body.classList.contains('is-resizing') ||
-        document.querySelector('[role="dialog"], .bm__more[aria-expanded="true"]')) return;
-    revealBookmark(bm);
-    // 只有页面或模式变化时才触发定位，避免用户手动切组后被拉回。
-  }, [active?.id, active?.url, settings.followMode, isOptions]);
+  const { findOpen, locateBookmark, locatedId, scrollRequest, setScrollRequest } = useLocation({
+    initial, mode: settings.followMode, isOptions, groups, findPage, showToast, showAction, reveal: revealBookmark,
+    paused: () => !!(followPaused || dragId.current || groupDragId.current || document.activeElement === searchRef.current),
+    offer: preset => setBookmarkDialog({ editing: null, preset }),
+    resetFilters: () => {
+      setSelectMode(false);
+      setSelectedIds(new Set());
+      setView('bookmarks');
+      setActiveTag(null);
+      setQuery('');
+      setPanel(null);
+      setGroupSettingsOpen(false);
+      setTagPanelOpen(false);
+      setDrawerOpen(false);
+      setSwitcherOpen(false);
+    },
+  });
 
-  /** 手动定位允许主动结束筛选，未命中时保留收藏入口。 */
-  const locateBookmark = useCallback(async (url?: string, title?: string) => {
-    const request = ++locationVersion.current;
-    if (url === undefined) {
-      if (!globalThis.chrome?.tabs?.query) {
-        showToast('当前环境无法读取浏览器标签页');
-        return;
-      }
-      try {
-        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (request !== locationVersion.current) return;
-        url = tab?.url ?? '';
-        title = tab?.title;
-      } catch {
-        if (request === locationVersion.current) showToast('读取当前标签页失败，请稍后再试');
-        return;
-      }
-    }
-    if (!/^https?:\/\//i.test(url)) {
-      showToast('当前页面无法定位（仅支持普通网页）');
-      return;
-    }
-    const bm = findPage(url);
-    if (!bm) {
-      const preset = { url, title: title ?? '' };
-      showAction('当前页面尚未收藏', '去收藏', () => setBookmarkDialog({ editing: null, preset }));
-      return;
-    }
-    setSelectMode(false);
-    setSelectedIds(new Set());
-    setView('bookmarks');
-    setActiveTag(null);
-    setQuery('');
-    setPanel(null);
-    setGroupSettingsOpen(false);
-    setTagPanelOpen(false);
-    setDrawerOpen(false);
-    setSwitcherOpen(false);
-    revealBookmark(bm);
-    setLocatedId(bm.id);
-    window.clearTimeout(locateTimer.current);
-    if (isOptions || settings.followMode === 'off') locateTimer.current = window.setTimeout(() => setLocatedId(null), 5000);
-    const path = bm.groupId ? groupPath(groups, bm.groupId).map((g) => g.name).join(' / ') : '';
-    showToast(`已定位到「${bm.title}」· ${path || '未分组'}`);
-  }, [findPage, groups, revealBookmark, isOptions, settings.followMode, showAction, showToast]);
+
 
   /* ------------------------ 快速切换面板 ------------------------ */
   const browseTo = useCallback((group: string, tag: string | null = null) => {
@@ -585,7 +535,7 @@ function Library({ store }: { store: BookmarkStore }) {
   }, [visibleBookmarks]);
 
   /** 智能去重：按 URL 指纹归组（忽略协议/www/追踪参数等），每组推荐信息最完整的保留项 */
-  const duplicateGroups = useMemo(() => panel === 'data' || dedupeOpen ? findDuplicateGroups(visibleBookmarks) : [], [visibleBookmarks, panel, dedupeOpen]);
+  const duplicateGroups = useMemo(() => panel === 'data' || panel === 'import' || dedupeOpen ? findDuplicateGroups(visibleBookmarks) : [], [visibleBookmarks, panel, dedupeOpen]);
   /** 阅读清单未读数量（侧栏角标） */
   const unreadCount = useMemo(
     () => visibleBookmarks.filter((b) => b.readLater).length,
@@ -822,7 +772,6 @@ function Library({ store }: { store: BookmarkStore }) {
   // 卸载时清理定时器，避免延时回调在组件销毁后仍触发 setState
   useEffect(() => () => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    if (locateTimer.current) window.clearTimeout(locateTimer.current);
   }, []);
 
   // 同步失败：给一条带「重试」的提示（徽章在窄面板里只剩一个小点，容易被忽略）
@@ -867,44 +816,8 @@ function Library({ store }: { store: BookmarkStore }) {
   /* -------------------------- 操作 -------------------------- */
   const refresh = () => {
     if (store.sync.phase === 'syncing') return;
-    showToast(store.sync.issue === 'quota' ? store.sync.message : '正在重新同步…');
+    showToast(store.sync.issue === 'quota' ? store.sync.message : store.device ? '正在重新读取本机库…' : '正在重新同步…');
     void store.retry();
-  };
-
-  const handleSaveBookmark = (data: {
-    title: string; url: string; description: string; groupId: string | null; tags: string[];
-  }) => {
-    if (bookmarkDialog?.editing) {
-      store.updateBookmark(bookmarkDialog.editing.id, data);
-      showToast('书签已更新');
-    } else {
-      void store.addBookmark(data).then((bm) => {
-        showToast(bm ? '书签已添加并同步' : '同步空间不足：书签未能保存，请先清理或备份');
-      });
-    }
-    setBookmarkDialog(null);
-  };
-
-  /** 所有入口统一请求新建分组：记录后续回调并打开对话框 */
-  const requestCreateGroup = useCallback(
-    (onDone?: (group: Group) => void, parentId: string | null = null) => {
-      groupCreatedHandler.current = onDone ?? null;
-      setCreateParentId(parentId);
-      setCreateGroupOpen(true);
-    },
-    [],
-  );
-
-  /** 统一对话框提交：落库 → 通知各入口 → 关闭 */
-  const handleGroupCreated = (name: string, color: string) => {
-    const group = store.addGroup({ name, color, parentId: createParentId });
-    const parentName = createParentId ? groupById.get(createParentId)?.name : '';
-    showToast(parentName ? `已在「${parentName}」下创建「${group.name}」` : `分组「${group.name}」已创建`);
-    const done = groupCreatedHandler.current;
-    groupCreatedHandler.current = null;
-    setCreateParentId(null);
-    setCreateGroupOpen(false);
-    done?.(group);
   };
 
   /** 整组移动：把分组挂到另一个分组下（null = 移到顶层） */
@@ -1148,67 +1061,6 @@ function Library({ store }: { store: BookmarkStore }) {
       .catch(() => showToast('打开窗口失败，请检查浏览器设置'));
   };
 
-  const handleAddFromTab = async (input: NewBookmarkInput) => {
-    const bm = await store.addBookmark(input);
-    showToast(bm ? '已从标签页收藏' : '同步空间不足：该书签未能保存，请先清理或备份数据');
-  };
-
-  const handleAddManyFromTabs = async (inputs: NewBookmarkInput[]) => {
-    const n = await store.addBookmarks(inputs);
-    if (n > 0) showToast(`已收藏 ${n} 个标签页并同步`);
-    else if (n < 0) {
-      showToast('同步空间不足：本次批量收藏会超出 100 KB 上限，请先导出备份并清理书签');
-      setPanel('data');
-    } else showToast('没有需要收藏的标签页');
-  };
-
-  const handleOpenTab = async (tabId: number, expected?: OpenPage) => {
-    try {
-      const tab = await chrome.tabs.get(tabId);
-      if (expected && tab.url !== expected.url) {
-        showToast('该标签页已跳转，请重新选择');
-        return;
-      }
-      await chrome.tabs.update(tabId, { active: true });
-      await chrome.windows.update(tab.windowId, { focused: true });
-    } catch {
-      showToast('无法切换标签页，可能已关闭');
-    }
-  };
-
-  const handleImportBrowser = async () => {
-    const tree = await readBrowserBookmarks();
-    const summary = store.importBrowserTree(tree);
-    const { imported, skipped, groups: groupCount } = summary;
-    if (imported || groupCount) {
-      // 导入完成直接把用户带到「最近添加」，让人看到东西落在哪里
-      setPanel(null);
-      setView('bookmarks');
-      setActiveGroup('recent-added');
-      setActiveTag(null);
-      setQuery('');
-      const parts = [`已导入 ${imported} 个书签`];
-      if (groupCount) parts.push(`${groupCount} 个分组`);
-      if (skipped) parts.push(`跳过 ${skipped} 个重复`);
-      showToast(parts.join('，'));
-    }
-    return summary;
-  };
-
-  /** 空状态里的「导入浏览器书签」：失败时给出可执行的提示，而不是静默 */
-  const importFromEmptyState = async () => {
-    try {
-      await handleImportBrowser();
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : '';
-      showToast(
-        detail === 'MISSING_BOOKMARKS_PERMISSION'
-          ? '扩展缺少书签权限：请在 chrome://extensions 重新加载后再试'
-          : '读取浏览器书签失败，可在「数据与整理」里查看原因',
-      );
-    }
-  };
-
   const sortLabels: Record<SortMode, string> = {
     manual: '自定义', recent: '最近更新', title: '标题', visits: '访问次数',
   };
@@ -1233,7 +1085,7 @@ function Library({ store }: { store: BookmarkStore }) {
             <span>书签管家</span>
           </div>
         </div>
-        <SyncBadge sync={store.sync} onRefresh={refresh} />
+        <SyncBadge device={store.device} sync={store.sync} onRefresh={refresh} />
         <div className="topbar__actions">
           {deadLinkCount > 0 && (
             <button
@@ -1893,7 +1745,7 @@ function Library({ store }: { store: BookmarkStore }) {
                         ? 'recent'
                         : 'filtered'
                 }
-                onImport={() => void importFromEmptyState()}
+                onImport={() => setPanel('import')}
                 onSaveCurrent={openAddDialog}
                 onAdd={openAddDialog}
                 onClear={() => { setQuery(''); setActiveGroup('all'); setActiveTag(null); }}
@@ -2055,10 +1907,11 @@ function Library({ store }: { store: BookmarkStore }) {
           onClose={() => setBulkMoveAnchor(null)}
         />
       )}
-      <DataDialog
+      {(panel === 'data' || panel === 'import') && <DataDialog
         recovery={store}
         visibleGroups={visibleGroups}
-        open={panel === 'data'}
+        onTrash={() => { setPanel(null); setRecycleOpen(true); }}
+        startImport={panel === 'import'}
         state={store.state}
         visibleBookmarks={visibleBookmarks}
         duplicateCount={duplicateGroups.reduce((sum, group) => sum + group.removableCount, 0)}
@@ -2067,17 +1920,21 @@ function Library({ store }: { store: BookmarkStore }) {
         focusHealth={focusHealth}
         onClose={() => { setPanel(null); setFocusHealth(false); }}
         onHealthResult={store.recordHealth}
-        onImportJson={(data: AppState) => {
-          pushUndo('导入 JSON（覆盖）');
-          store.importData(data);
-          showUndo('已导入 JSON，原数据可撤销恢复');
+        device={store.device}
+        onSwitch={store.switchMode}
+        onArchive={ids => handleArchive(ids, true)}
+        onApply={(base, next, label, organize) => {
+          if (storeRef.current.state !== base || storeRef.current.blocked) return false;
+          pushUndo(label, base);
+          store.importData(next);
+          setPanel(null);
+          setView('bookmarks');
+          setActiveGroup(organize ? 'all' : 'recent-added');
+          setActiveTag(null);
+          setQuery('');
+          showUndo(label);
+          return true;
         }}
-        onImportHtml={(items: Bookmark[]) => {
-          pushUndo(`导入 HTML（新增 ${items.length} 条）`);
-          store.importData({ ...store.state, bookmarks: [...store.state.bookmarks, ...items] });
-          showToast(`已导入 ${items.length} 个书签，可撤销`);
-        }}
-        onImportBrowser={handleImportBrowser}
         onDeleteBookmarks={(ids) => {
           pushUndo(`移入回收站 ${ids.length} 个待复查书签`);
           store.deleteBookmarks(ids);
@@ -2094,7 +1951,7 @@ function Library({ store }: { store: BookmarkStore }) {
           });
           return missing.length;
         }}
-      />
+      />}
       {sortAnchor && (
         <SortMenu
           value={settings.sort}
@@ -2151,11 +2008,7 @@ function Library({ store }: { store: BookmarkStore }) {
         open={createGroupOpen}
         parentName={createParentId ? groupById.get(createParentId)?.name ?? null : null}
         onSubmit={handleGroupCreated}
-        onClose={() => {
-          setCreateGroupOpen(false);
-          setCreateParentId(null);
-          groupCreatedHandler.current = null;
-        }}
+        onClose={closeGroup}
       />
 
       {/* 新功能弹窗 */}

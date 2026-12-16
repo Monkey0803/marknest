@@ -133,7 +133,7 @@ export default function SettingsDialog({
                   <span><strong>清理追踪参数</strong><small>收藏时自动移除 utm_*、fbclid 等参数，不影响去重与正常 query</small></span>
                   <input type="checkbox" checked={settings.stripTracking} onChange={(e) => onPatch({ stripTracking: e.target.checked })} />
                 </label>
-                <p className="hint hint--foot">更多设置请见左侧各分类。所有改动即时保存并随 Google 账户同步。</p>
+                <p className="hint hint--foot">设置自动保存到当前书签库。可在「数据与整理」中查看或切换存储模式。</p>
               </>
             )}
 

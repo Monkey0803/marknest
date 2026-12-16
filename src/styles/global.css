@@ -1777,3 +1777,20 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 
 .dedupe-merge-preview > div { width: 100%; min-width: 0; }
 .dedupe-modal .modal__foot { flex-wrap: wrap; }
+
+.storage-tools { margin: 8px 0; border: 0; padding: 0; min-width: 0; }
+.storage-tools, .storage-tools details[open] > * { display: grid; gap: 8px; }
+.storage-tools details[open] > * { margin-top: 8px; }
+.storage-tools summary { cursor: pointer; color: var(--accent); }
+.storage-tools input { min-width: 0; width: 100%; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: inherit; }
+.storage-tools > *, .storage-tools details { min-width: 0; overflow-wrap: anywhere; }
+.import-preview { padding: 12px; border-radius: 12px; border: 1px solid var(--accent); line-height: 1.6; }
+.import-preview .btn { margin: 8px 6px 0 0; }
+.data-body > * { flex-shrink: 0; min-width: 0; }
+.data-quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.data-quick .btn { padding: 0 6px; }
+.data-quick .btn--primary { grid-column: 1 / -1; }
+.data-body [tabindex="-1"] { scroll-margin-top: 14px; }
+@media (max-width: 300px) {
+  .data-quick { grid-template-columns: 1fr; }
+}

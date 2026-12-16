@@ -1,3 +1,4 @@
+import { deviceMode, deviceRecords, loadDevice, migrate, MODE, saveDevice, SIGNAL } from '../lib/device';
 import { pruneFailures } from '../lib/health';
 import type { AppState, SyncStatus } from '../types';
 import {
@@ -12,6 +13,7 @@ import { consumeQueues } from '../lib/pending';
 import { BROWSER_EVENTS_KEY } from '../lib/browserSync';
 
 interface View {
+  device: boolean;
   state: AppState;
   ready: boolean;
   sync: SyncStatus;
@@ -35,7 +37,7 @@ const messages: Record<Issue, string> = {
 /** 一个窗口一个编辑草稿。所有窗口和后台队列共享同一把同步锁。 */
 export class SyncController {
   private view: View = {
-    state: defaultState(), ready: false, blocked: true, backups: [], canRestore: false,
+    device: false, state: defaultState(), ready: false, blocked: true, backups: [], canRestore: false,
     sync: { phase: 'syncing', message: '正在读取云端数据', lastSyncedAt: 0 },
   };
   private readonly subscribers = new Set<() => void>();
@@ -46,6 +48,8 @@ export class SyncController {
   private timer?: ReturnType<typeof setTimeout>;
   private refreshPending = false;
   private active = false;
+  private migrating = false;
+  private readonly windowLock = "mn:window:" + crypto.randomUUID();
 
   getSnapshot = () => this.view;
   subscribe = (notify: () => void) => {
@@ -57,6 +61,9 @@ export class SyncController {
     this.subscribers.forEach(fn => fn());
   }
   private status(phase: SyncStatus['phase'], message: string, issue?: Issue): SyncStatus {
+    if (this.view.device) {
+      message = message.replaceAll('云端', '本机库').replaceAll('上传', '保存').replaceAll('同步', '保存');
+    }
     return { phase, message, issue, lastSyncedAt: this.view.state.settings.lastSyncedAt };
   }
   private fail(issue: Issue, blocked: boolean, error?: unknown) {
@@ -70,8 +77,18 @@ export class SyncController {
 
   start = () => {
     this.active = true;
+    let release: (() => void) | undefined;
+    if ('query' in navigator.locks) {
+      const lifetime = new Promise<void>(resolve => { release = resolve; });
+      void navigator.locks.request(this.windowLock, () => lifetime);
+    }
     const changed = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if ((area === 'sync' && (Object.keys(changes).some(isLibraryKey) || changes[PENDING_ADD_KEY]?.newValue))
+      if (area === 'local' && changes[MODE] && changes[MODE].newValue !== this.view.device) {
+        location.reload();
+        return;
+      }
+      if ((this.view.device && area === 'local' && (changes[SIGNAL] || changes[PENDING_ADD_KEY]?.newValue))
+          || (!this.view.device && area === 'sync' && (Object.keys(changes).some(isLibraryKey) || changes[PENDING_ADD_KEY]?.newValue))
           || (area === 'local' && (changes[BROWSER_EVENTS_KEY]?.newValue ||
             Object.keys(changes).some(k => k.startsWith(DRAFT) && !changes[k].newValue)))) {
         this.requestRead();
@@ -80,6 +97,7 @@ export class SyncController {
     chrome.storage.onChanged.addListener(changed);
     this.requestRead();
     return () => {
+      release?.();
       this.active = false;
       clearTimeout(this.timer);
       chrome.storage.onChanged.removeListener(changed);
@@ -99,21 +117,24 @@ export class SyncController {
   private async read() {
     let stage: Issue = 'backup';
     try {
+      const device = await deviceMode();
+      if (this.view.ready && this.revision && device !== this.view.device) return location.reload();
+      if (device !== this.view.device) this.publish({ device });
       let backupWarning = false;
-      const backups = await readBackups(() => { backupWarning = true; });
+      const backups = await readBackups(() => { backupWarning = true; }, device);
       const complete = backups.find(b => !isDraft(b));
       this.publish({ backups, backupWarning });
       stage = 'read';
-      const cloud = await loadState();
+      const cloud = device ? await loadDevice() : await loadState();
       if (cloud.empty && (complete || this.revision && this.revision !== cloud.revision)) {
         throw new DamagedData(cloud.revision);
       }
       stage = 'backup';
-      await preserveLocalData(cloud, complete);
+      if (!device) await preserveLocalData(cloud, complete);
       const pending = this.draft;
       if (pending && !(await this.disk)) throw new Error('未能保存本地修改');
-      if (!cloud.empty && complete?.revision !== cloud.revision) await saveComplete(cloud);
-      const latest = await readBackups();
+      if (!cloud.empty && complete?.revision !== cloud.revision) await saveComplete(cloud, device);
+      const latest = await readBackups(undefined, this.view.device);
       if (pending !== this.draft) {
         this.requestRead();
         return;
@@ -134,12 +155,12 @@ export class SyncController {
         this.fail('conflict', true);
         return;
       }
-      this.publish({ blocked: false, sync: this.status('synced', '已读取最新云端数据') });
+      this.publish({ blocked: false, sync: this.status('synced', device ? '仅保存在此设备' : '已读取 Chrome 同步存储') });
       stage = 'queue';
       await consumeQueues(cloud.state, async next => {
         if (this.draft) throw new Error('正在编辑，稍后重试');
         await this.upload(next);
-      });
+      }, device);
     } catch (error) {
       if (error instanceof DamagedData) {
         this.revision = error.revision;
@@ -153,7 +174,7 @@ export class SyncController {
   }
 
   commit = (update: (state: AppState) => AppState) => {
-    if (this.view.blocked) return;
+    if (this.view.blocked || this.migrating) return;
     let state = update(this.view.state);
     if (state === this.view.state) return;
     const monitor = state.settings.healthMonitor;
@@ -173,7 +194,7 @@ export class SyncController {
 
   private async persistDraft(record: Backup) {
     try {
-      await writeDraft(record);
+      await writeDraft(record, this.view.device);
       if (record === this.draft) {
         this.publish({
           backups: [record, ...this.view.backups.filter(b => b.key !== this.key)],
@@ -188,22 +209,24 @@ export class SyncController {
   }
 
   private async upload(state: AppState, source?: Backup) {
-    const saved = await saveState(state, this.revision);
+    const { device } = this.view;
+    if (await deviceMode() !== device) throw new VersionChanged();
+    const saved = await (device ? saveDevice : saveState)(state, this.revision);
     this.revision = saved.revision;
-    const complete = await saveComplete(saved);
+    const complete = await saveComplete(saved, device);
     if (source && isDraft(source) && (source.key !== this.key || !this.draft || source.id === this.draft.id)) {
-      await removeDraft(source);
+      await removeDraft(source, device);
     }
     if (this.draft && this.draft.id !== source?.id) {
       this.publish({ backups: [complete, ...this.view.backups.filter(isDraft)] });
       return;
     }
     this.draft = undefined;
-    const backups = await readBackups();
+    const backups = await readBackups(undefined, this.view.device);
     if (this.draft) return;
     this.publish({ state: saved.state, backups, ready: true, blocked: false, canRestore: true });
     if (backups.some(isDraft)) this.fail('conflict', true);
-    else this.publish({ sync: this.status('synced', '已提交到 Chrome 同步存储') });
+    else this.publish({ sync: this.status('synced', device ? '已保存到本机' : '已提交到 Chrome 同步存储') });
   }
 
   private flush = () => navigator.locks.request('mn:sync', this.flushLocked);
@@ -213,7 +236,7 @@ export class SyncController {
     if (!draft || this.view.blocked || !(await this.disk) || draft !== this.draft) return;
     this.publish({ sync: this.status('syncing', '正在同步本地修改') });
     try {
-      const local = await chrome.storage.local.get(draft.key);
+      const local = this.view.device ? { [draft.key]: await deviceRecords.get(draft.key) } : await chrome.storage.local.get(draft.key);
       if (draft !== this.draft) return;
       if (local[draft.key]?.id !== draft.id) throw new VersionChanged();
       await this.upload(draft.state, draft);
@@ -223,6 +246,26 @@ export class SyncController {
       else this.fail(/quota/i.test(String(error)) ? 'quota' : 'write', false, error);
     }
   };
+
+  switchMode = async (expected: AppState, keepChrome = false) => navigator.locks.request('mn:sync', async () => {
+    const { device, blocked, sync, state } = this.view;
+    if (blocked || state !== expected || sync.phase !== 'synced' || this.draft) throw new Error('请等待保存完成并重新预览');
+    this.migrating = true;
+    try {
+      const locks = await navigator.locks.query();
+      if (locks.held?.some(lock => lock.name?.startsWith('mn:window:') && lock.name !== this.windowLock)) {
+        throw new Error('还有其他 Marknest 窗口打开，请关闭后重试');
+      }
+      for (const local of [true, false]) {
+        if ((await readBackups(undefined, local)).some(isDraft)) throw new Error('请先处理未保存的草稿');
+      }
+      await migrate(device, this.revision, state, keepChrome);
+      location.reload();
+    } catch (error) {
+      this.migrating = false;
+      throw error;
+    }
+  });
 
   quotaDeny = () => this.fail('quota', false);
 
@@ -242,11 +285,11 @@ export class SyncController {
     if (!this.view.canRestore || this.view.sync.phase === 'syncing' || this.view.sync.phase === 'local') return;
     this.publish({ blocked: true, sync: this.status('syncing', '正在核对备份与云端版本') });
     try {
-      const selected = (await readBackups()).find(b => b.id === record.id);
+      const selected = (await readBackups(undefined, this.view.device)).find(b => b.id === record.id);
       if (!selected) throw new VersionChanged();
       if (discard) {
-        if (!isDraft(selected) || (await loadState()).revision !== this.revision) throw new VersionChanged();
-        await removeDraft(selected);
+        if (!isDraft(selected) || (await (this.view.device ? loadDevice() : loadState())).revision !== this.revision) throw new VersionChanged();
+        await removeDraft(selected, this.view.device);
         if (this.draft?.id === selected.id) this.draft = undefined;
       } else {
         await this.upload(selected.state, selected);

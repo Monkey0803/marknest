@@ -1,3 +1,4 @@
+import { deviceRecords } from './device';
 import type { AppState } from '../types';
 import { validateState, VersionChanged, type CloudState } from './storage';
 import { digest } from './chunks';
@@ -22,13 +23,13 @@ async function checked(record: Backup) {
   return { ...record, checksum: await digest(record) };
 }
 
-export async function readBackups(onDamaged?: () => void): Promise<Backup[]> {
-  const values = await chrome.storage.local.get(null);
+export async function readBackups(onDamaged?: () => void, device = false): Promise<Backup[]> {
+  const values = device ? await deviceRecords.backups() : await chrome.storage.local.get(null);
   const records: Backup[] = [];
   for (const [key, value] of Object.entries(values)) {
     if (key !== COMPLETE && !key.startsWith(DRAFT)) continue;
     try {
-      const { checksum, ...record } = value;
+      const { checksum, ...record } = value as Backup & { checksum: string };
       if (key !== record.key || !record.id || !record.revision || !Number.isFinite(record.at)
           || checksum !== await digest(record)) throw new Error('本地备份校验失败');
       records.push({ ...record, state: validateState(record.state) });
@@ -63,27 +64,30 @@ export async function preserveLocalData(cloud: CloudState, previous?: Backup) {
   });
 }
 
-export async function saveComplete(cloud: CloudState): Promise<Backup> {
+export async function saveComplete(cloud: CloudState, device = false): Promise<Backup> {
   const record = snapshot(COMPLETE, cloud);
-  await chrome.storage.local.set({
+  if (device) await deviceRecords.put(COMPLETE, await checked(record));
+  else await chrome.storage.local.set({
     [COMPLETE]: await checked(record),
     [ARCHIVE]: cloud.state.bookmarks.filter(b => b.archived),
   });
   return record;
 }
 
-export function writeDraft(record: Backup) {
+export function writeDraft(record: Backup, device = false) {
   return navigator.locks.request(record.key, async () => {
-    await chrome.storage.local.set({ [record.key]: await checked(record) });
+    if (device) await deviceRecords.put(record.key, await checked(record));
+    else await chrome.storage.local.set({ [record.key]: await checked(record) });
   });
 }
 
 /** 每个同时编辑的窗口各保留一个未同步版本，只有确认的版本能被清除。 */
-export function removeDraft(record: Backup) {
+export function removeDraft(record: Backup, device = false) {
   return navigator.locks.request(record.key, async () => {
-    const current = (await chrome.storage.local.get(record.key))[record.key];
+    const current = device ? await deviceRecords.get(record.key) : (await chrome.storage.local.get(record.key))[record.key];
     if (current?.id !== record.id) throw new VersionChanged();
-    await chrome.storage.local.remove(record.key);
+    if (device) await deviceRecords.remove(record.key);
+    else await chrome.storage.local.remove(record.key);
   });
 }
 

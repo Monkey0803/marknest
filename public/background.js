@@ -110,8 +110,9 @@ const HEALTH_ALARM = 'mn-health-check';
 async function syncHealthAlarm() {
   try {
     await chrome.alarms.clear(HEALTH_ALARM);
-    const obj = await chrome.storage.sync.get('mn:settings');
-    const hs = obj['mn:settings']?.healthMonitor;
+    const local = await chrome.storage.local.get(['mn:device', 'mn:alarm']);
+    const obj = local['mn:device'] ? {} : await chrome.storage.sync.get('mn:settings');
+    const hs = local['mn:device'] ? local['mn:alarm'] : obj['mn:settings']?.healthMonitor;
     if (hs && hs.enabled) {
       const hours = Math.max(1, Number(hs.intervalHours) || 24);
       await chrome.alarms.create(HEALTH_ALARM, { periodInMinutes: hours * 60 });
@@ -123,7 +124,7 @@ async function syncHealthAlarm() {
 chrome.runtime.onInstalled.addListener(() => { void syncHealthAlarm(); });
 chrome.runtime.onStartup?.addListener?.(() => { void syncHealthAlarm(); });
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'sync' && changes['mn:settings']) void syncHealthAlarm();
+  if ((area === 'sync' && changes['mn:settings']) || changes['mn:device'] || changes['mn:alarm']) void syncHealthAlarm();
 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name !== HEALTH_ALARM) return;
@@ -153,7 +154,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   try {
     await navigator.locks.request('mn:sync', async () => {
       const key = 'mn:pending-add';
-      const obj = await chrome.storage.sync.get(key);
+      const queue = (await chrome.storage.local.get('mn:device'))['mn:device'] ? chrome.storage.local : chrome.storage.sync;
+      const obj = await queue.get(key);
       const list = obj[key] || [];
       // 队列内去重：同一页面反复右键只保留一条
       if (list.some((item) => item.url === url)) return;
@@ -163,7 +165,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         favicon: info.menuItemId === MENU_SAVE_LINK ? '' : (tab?.favIconUrl || ''),
         createdAt: Date.now(),
       });
-      await chrome.storage.sync.set({ [key]: list.slice(-50) });
+      await queue.set({ [key]: list.slice(-50) });
     });
   } catch (err) {
     console.error('Marknest save failed', err);

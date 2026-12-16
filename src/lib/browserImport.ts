@@ -1,5 +1,5 @@
 import type { AppState, Bookmark, Group } from '../types';
-import { bookmarkUrl, makeBookmark } from './bookmark';
+import { importUrlKey, makeBookmark } from './bookmark';
 import { PALETTE } from './palette';
 import { getHost, uid } from './utils';
 
@@ -67,7 +67,7 @@ export function mergeBrowserTree(state: AppState, tree: chrome.bookmarks.Bookmar
   const pool = new Map(state.groups.map(g => [key(g.parentId, g.name), g.id]));
   const knownIds = new Set(state.bookmarks.map(b => b.browserId));
   // 只忽略路径末尾斜杠，保留业务参数和片段中的斜杠。
-  const urlKey = (url: string) => bookmarkUrl(url, settings).replace(/^([^?#]*?)\/+([?#]|$)/, '$1$2');
+  const urlKey = (url: string) => importUrlKey(url, settings);
   const urls = new Set(state.bookmarks.map(b => urlKey(b.url)));
   let mapped = false;
   let skipped = 0;

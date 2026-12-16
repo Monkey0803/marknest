@@ -28,3 +28,8 @@ export function makeBookmark(input: NewBookmarkInput, settings: AppState['settin
     updatedAt: now, visitedAt: 0, visits: 0, pinned: false, order: now,
   };
 }
+
+/** 统一导入去重规则，保留业务参数和片段中的斜杠。 */
+export function importUrlKey(url: string, settings: AppState['settings']) {
+  return bookmarkUrl(url, settings).replace(/^([^?#]*?)\/+([?#]|$)/, '$1$2');
+}
