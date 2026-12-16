@@ -1,6 +1,6 @@
 import type { AppState } from '../types';
 import { digest } from './chunks';
-import { loadState, saveState, validateState, VersionChanged, type CloudState } from './storage';
+import { DamagedData, loadState, saveState, validateState, VersionChanged, type CloudState } from './storage';
 import { capacity } from './imports';
 
 export const MODE = 'mn:device';
@@ -18,11 +18,13 @@ function open() {
 }
 
 // Only resolve writes after commit, including quota failures at transaction end.
-async function transaction<T>(run: (store: IDBObjectStore) => IDBRequest<T>, write = false) {
+export async function transaction<T>(run: (store: IDBObjectStore) => IDBRequest<T>, write = false) {
   const database = await open();
   return new Promise<T>((resolve, reject) => {
     const tx = database.transaction('records', write ? 'readwrite' : 'readonly');
-    const request = run(tx.objectStore('records'));
+    let request: IDBRequest<T>;
+    try { request = run(tx.objectStore('records')); }
+    catch (error) { tx.abort(); reject(error); return; }
     tx.oncomplete = () => resolve(request.result);
     tx.onabort = () => reject(tx.error);
   });
@@ -53,7 +55,71 @@ async function checkedCopy(key: string): Promise<DeviceCopy> {
   return { ...record, state: validateState(record.state) };
 }
 
-export const loadDevice = () => checkedCopy(LIBRARY);
+function rows() { return IDBKeyRange.bound('row:', 'row;', false, true); }
+// 固定按 ID 分桶，新建和拖动不改变已有记录的桶。5 万条时每桶平均约 98 条。
+function buckets(state?: AppState) {
+  const result = new Map<number, AppState['bookmarks']>();
+  for (const item of state?.bookmarks ?? []) {
+    let hash = 2166136261;
+    for (let i = 0; i < item.id.length; i++) hash = Math.imul(hash ^ item.id.charCodeAt(i), 16777619);
+    const index = hash & 511;
+    const list = result.get(index);
+    if (list) list.push(item);
+    else result.set(index, [item]);
+  }
+  return result;
+}
+let cached: DeviceCopy | undefined;
+
+async function rawLibrary() {
+  const header = await deviceRecords.get(LIBRARY);
+  const items = await transaction(s => s.getAll(rows()));
+  return { header, items };
+}
+
+// 所有读写共用 mn:sync 锁。旧版内嵌书签在下次写入时转换。
+export async function loadDevice(): Promise<DeviceCopy> {
+  const { header, items } = await rawLibrary();
+  try {
+    if (!header) throw new Error();
+    const state = { ...header.state };
+    if (header.ids) {
+      const entries = items.flat();
+      const byId = new Map(entries.map(item => [item.id, item]));
+      if (entries.length !== header.ids.length) throw new Error();
+      state.bookmarks = header.ids.map((id: string) => byId.get(id));
+    }
+    if (header.revision !== await digest([state, header.baseline])) throw new Error();
+    const result = { revision: header.revision, baseline: header.baseline, state: validateState(state) };
+    cached = header.ids ? result : undefined;
+    return result;
+  } catch {
+    cached = undefined;
+    throw new DamagedData('broken:' + await digest([header, items]));
+  }
+}
+
+async function writeLibrary(input: AppState, baseline: string, previous?: DeviceCopy,
+  quarantine?: Awaited<ReturnType<typeof rawLibrary>>) {
+  const state = validateState(input);
+  const revision = await digest([state, baseline]);
+  const { bookmarks, ...metadata } = state;
+  const before = buckets(previous?.state);
+  const changes = buckets(state);
+  for (const [index, values] of changes) {
+    if (JSON.stringify(before.get(index)) === JSON.stringify(values)) changes.delete(index);
+    before.delete(index);
+  }
+  await transaction(store => {
+    if (quarantine) store.put(quarantine, 'quarantine:' + crypto.randomUUID());
+    if (!previous) store.delete(rows());
+    for (const id of before.keys()) store.delete('row:' + id);
+    for (const [index, values] of changes) store.put(values, 'row:' + index);
+    return store.put({ state: metadata, ids: bookmarks.map(b => b.id), baseline, revision }, LIBRARY);
+  }, true);
+  cached = { state, revision, baseline };
+  return cached;
+}
 
 async function copy(key: string, input: AppState, baseline: string) {
   const state = validateState(input);
@@ -71,9 +137,19 @@ function signal(record: CloudState) {
 
 // Called under mn:sync, as are migration and queue processing.
 export async function saveDevice(state: AppState, expected: string) {
-  const current = await loadDevice();
-  if (current.revision !== expected) throw new VersionChanged();
-  const saved = await copy(LIBRARY, state, current.baseline);
+  if (expected.startsWith('broken:')) {
+    const raw = await rawLibrary();
+    if ('broken:' + await digest([raw.header, raw.items]) !== expected) throw new VersionChanged();
+    // 不信任已损坏的同步基线，避免覆盖其他设备的新版本。
+    await writeLibrary(state, 'recovered', undefined, raw);
+    const restored = await loadDevice();
+    await signal(restored);
+    return restored;
+  }
+  const header = await deviceRecords.get(LIBRARY);
+  if (header?.revision !== expected) throw new VersionChanged();
+  const current = cached?.revision === expected ? cached : await loadDevice();
+  const saved = await writeLibrary(state, current.baseline, header.ids ? current : undefined);
   await signal(saved);
   return saved;
 }
@@ -86,7 +162,8 @@ export async function migrate(device: boolean, revision: string, state: AppState
   if (!device) {
     if (cloud.revision !== revision) throw new VersionChanged();
     await copy('migration', state, revision);
-    const saved = await copy(LIBRARY, state, revision);
+    await writeLibrary(state, revision);
+    const saved = await loadDevice();
     if ((await loadState()).revision !== revision) throw new VersionChanged();
     await signal(saved);
     return;

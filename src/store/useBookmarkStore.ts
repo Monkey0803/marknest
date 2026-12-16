@@ -89,14 +89,14 @@ export function useBookmarkStore() {
         bookmarks: prev.bookmarks.map((b) =>
           set.has(b.id) ? { ...b, deletedAt: b.deletedAt ?? now, updatedAt: now } : b,
         ),
-      }));
+      }), '批量修改前');
     },
     [commit],
   );
 
   /* ------------------------- 回收站 ------------------------- */
   const changeTrash = useCallback((ids: string[], unlocked: ReadonlySet<string>, purge: boolean) => {
-    commit(prev => updateTrash(prev, unlocked, ids, purge));
+    commit(prev => updateTrash(prev, unlocked, ids, purge), purge ? '永久删除前' : '还原前');
   }, [commit]);
 
   /** 批量改分组：只改归属，保持顺序 */
@@ -108,7 +108,7 @@ export function useBookmarkStore() {
         bookmarks: prev.bookmarks.map((b) =>
           set.has(b.id) ? { ...b, groupId, updatedAt: Date.now() } : b,
         ),
-      }));
+      }), '批量修改前');
     },
     [commit],
   );
@@ -126,7 +126,7 @@ export function useBookmarkStore() {
             ? { ...b, tags: [...b.tags, t], updatedAt: Date.now() }
             : b,
         ),
-      }));
+      }), '批量修改前');
     },
     [commit],
   );
@@ -136,7 +136,7 @@ export function useBookmarkStore() {
     if (blocked || !changes.length) return false;
     const bookmarks = applyBatch(state.bookmarks, changes, Date.now());
     if (!bookmarks) return false;
-    commit(prev => ({ ...prev, bookmarks }));
+    commit(prev => ({ ...prev, bookmarks }), '批量修改前');
     return state;
   }, [controller, commit]);
 
@@ -406,7 +406,7 @@ export function useBookmarkStore() {
   const importData = useCallback(
     (data: AppState) => {
       // 外部 JSON 可能来自旧版本，分组层级需要修复后才能安全渲染
-      commit(() => validateState(data));
+      commit(() => validateState(data), '替换书签库前');
     },
     [commit],
   );

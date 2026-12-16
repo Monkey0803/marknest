@@ -1,3 +1,4 @@
+import { retain, restorePart, compareHistory } from '../src/lib/history';
 import { afterEach, expect, it, vi } from 'vitest';
 import { defaultState } from '../src/lib/storage';
 import { makeBookmark } from '../src/lib/bookmark';
@@ -83,4 +84,32 @@ it('creates a new encrypted WebDAV file conditionally and refuses weak validator
   const weak = await remoteFile(address, '', '', 'pw');
   await expect(weak.upload(state)).rejects.toThrow('强 ETag');
   expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it('retains newest snapshots within age and byte limits', () => {
+  const now = Date.now();
+  const list = [0, 2, 8, 31].map(days => ({
+    id: String(days), key: String(days), reason: 'test', size: 10, at: now - days * 86400000,
+  }));
+  expect(retain(list, now, 7, 100)).toEqual(list.slice(0, 2));
+  expect(retain(list, now, 30, 100)).toEqual(list.slice(0, 3));
+  expect(retain(list, now, 30, 15)).toEqual(list.slice(0, 1));
+});
+
+it('compares revisions and restores one item or a subtree without deleting unrelated edits', () => {
+  const old = library();
+  old.groups[1].parentId = 'Docs';
+  old.bookmarks[1].groupId = 'Work';
+  const live = defaultState();
+  live.bookmarks = [{ ...old.bookmarks[2], title: 'edited' }];
+  expect(compareHistory(live, old)).toEqual({ added: 2, changed: 1, removed: 0 });
+  const item = restorePart(live, old, { kind: 'bookmark', id: old.bookmarks[1].id });
+  expect(item.groups).toHaveLength(2);
+  expect(item.bookmarks).toHaveLength(2);
+  const group = restorePart(live, old, { kind: 'group', id: 'Docs' });
+  expect(group.bookmarks).toHaveLength(3);
+  expect(group.bookmarks[0].title).toBe('edited');
+  expect(live.bookmarks).toHaveLength(1);
+  old.settings.pinHash = 'other';
+  expect(() => restorePart(live, old, { kind: 'group', id: 'Docs' })).toThrow();
 });

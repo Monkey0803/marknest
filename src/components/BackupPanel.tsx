@@ -1,3 +1,4 @@
+import HistoryPanel from './HistoryPanel';
 import { useState } from 'react';
 import type { BookmarkStore } from '../store/useBookmarkStore';
 import type { AppState } from '../types';
@@ -32,7 +33,7 @@ export default function BackupPanel({ recovery }: { recovery: Recovery }) {
           {blocked ? '重新读取' : '重试同步'}
         </button>
       )}
-      <p className="hint">仅保留最近一次完整快照和未同步修改。包含私密分组与回收站，请妥善保存导出的文件。</p>
+      <p className="hint">当前快照和草稿用于异常恢复。包含私密分组与回收站，请妥善保存导出的文件。</p>
       {recovery.backupWarning && <p className="form-error">部分本地副本校验失败，已跳过。请导出仍可用的版本。</p>}
       {sync.issue === 'backup' && (state.bookmarks.length > 0 || state.groups.length > 0) && (
         <button className="btn btn--ghost btn--sm" onClick={() => authorize([state.settings.pinHash], () => exportBackup(state))}>
@@ -78,6 +79,7 @@ export default function BackupPanel({ recovery }: { recovery: Recovery }) {
           </div>
         );
       })}
+      <HistoryPanel recovery={recovery} />
       {dialog}
     </section>
   );

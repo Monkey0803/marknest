@@ -2,6 +2,7 @@ import type { AppState } from '../types';
 import { importUrlKey, makeBookmark } from './bookmark';
 import { byteLen } from './chunks';
 import { estimateBytes, SYNC_QUOTA, validateState } from './storage';
+import { PALETTE } from './palette';
 import { getHost } from './utils';
 
 export async function capacity(state: AppState, device: boolean) {
@@ -15,16 +16,32 @@ export async function capacity(state: AppState, device: boolean) {
 export function parseHtml(text: string, state: AppState) {
   const doc = new DOMParser().parseFromString(text, 'text/html');
   const now = Date.now();
+  const groups = [...state.groups];
+  const paths = new Map(groups.map(g => [JSON.stringify([g.parentId ?? null, g.name]), g.id]));
+  const folders = new Map<Element, string | null>();
+  for (const dl of doc.querySelectorAll('dl')) {
+    const parent = dl.parentElement?.closest('dl');
+    const parentId = parent ? folders.get(parent) ?? null : null;
+    const heading = dl.previousElementSibling;
+    const name = heading?.tagName === 'H3' && heading.textContent?.trim();
+    if (!name) { folders.set(dl, parentId); continue; }
+    const path = JSON.stringify([parentId, name]);
+    let id = paths.get(path);
+    if (!id) {
+      id = crypto.randomUUID();
+      groups.push({ id, name, parentId, order: now + groups.length, createdAt: now, color: PALETTE[groups.length % PALETTE.length] });
+      paths.set(path, id);
+    }
+    folders.set(dl, id);
+  }
   const links = Array.from(doc.querySelectorAll('a[href]'));
   const items = links.flatMap((a, i) => {
     const url = a.getAttribute('href') || '';
     if (!/^https?:\/\//i.test(url)) return [];
-    const parent = a.closest('dl')?.previousElementSibling;
-    const groupId = parent?.tagName === 'H3'
-      ? state.groups.find(g => g.name === parent.textContent?.trim())?.id : null;
+    const groupId = folders.get(a.closest('dl') ?? a) ?? null;
     return [makeBookmark({ title: a.textContent?.trim() || getHost(url), url, groupId }, state.settings, now + i)];
   });
-  return { items, unsupported: links.length - items.length };
+  return { items, groups: groups.slice(state.groups.length), unsupported: links.length - items.length };
 }
 
 export async function previewImport(base: AppState, input: AppState, source: string, device: boolean, skipped = 0, unsupported = 0) {
@@ -40,7 +57,7 @@ export async function previewImport(base: AppState, input: AppState, source: str
     added++;
     return true;
   });
-  const next = validateState(source === 'HTML' ? { ...base, bookmarks: [...base.bookmarks, ...accepted] } : input);
+  const next = validateState(source === 'HTML' ? { ...input, bookmarks: [...base.bookmarks, ...accepted] } : input);
   const groups = new Set(base.groups.map(g => g.id));
   const newGroups = next.groups.filter(g => !groups.has(g.id)).length;
   const removed = base.groups.length + newGroups - next.groups.length;

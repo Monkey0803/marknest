@@ -8,6 +8,7 @@ export const DRAFT = 'mn:draft:';
 const ARCHIVE = 'mn:archive';
 
 export interface Backup {
+  reason?: string;
   key: string;
   id: string;
   at: number;
@@ -74,8 +75,9 @@ export async function saveComplete(cloud: CloudState, device = false): Promise<B
   return record;
 }
 
-export function writeDraft(record: Backup, device = false) {
+export function writeDraft(record: Backup, device = false, current = () => true) {
   return navigator.locks.request(record.key, async () => {
+    if (!current()) return;
     if (device) await deviceRecords.put(record.key, await checked(record));
     else await chrome.storage.local.set({ [record.key]: await checked(record) });
   });

@@ -1794,3 +1794,8 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 @media (max-width: 300px) {
   .data-quick { grid-template-columns: 1fr; }
 }
+.history-panel { min-width: 0; font-size: 12px; }
+.history-panel summary { cursor: pointer; color: var(--accent); }
+.history-panel > * { margin-block: 6px; }
+.history-panel input { width: 100%; min-width: 0; }
+.history-panel button { white-space: normal; height: auto; min-height: 32px; }

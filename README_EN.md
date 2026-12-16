@@ -16,7 +16,7 @@
   <a href="#installation">Installation</a> ·
   <a href="#features">Features</a> ·
   <a href="#user-guide">User guide</a> ·
-  <a href="docs/releases/v2.0.0.md">Release notes and upgrade guide (Chinese)</a>
+  <a href="docs/releases/v2.1.0.md">Release notes and upgrade guide (Chinese)</a>
 </p>
 
 ![Marknest shows your bookmarks alongside the page you’re browsing](store-assets/out/01-bookmarks.png)
@@ -30,16 +30,17 @@
 | Organize a large collection | Drag groups into a hierarchy, edit tags, titles and notes in bulk, and preview duplicates before merging. |
 | Reuse a search | Combine domains, groups, tags, dates and reading status, then save the query as a smart folder. |
 | Choose where to keep your data | Use Chrome sync by default, or keep a large library on your device and transfer encrypted copies manually via WebDAV. |
+| Recover an earlier version | Compare bookmark counts, restore one bookmark or group, or roll back the entire library. |
 
 ## Installation
 
-1. Download the extension ZIP (for example, `marknest-v2.0.0.zip`) from [GitHub Releases](https://github.com/Monkey0803/marknest/releases/latest). Skip the **Source code** archives.
+1. Download the extension ZIP (for example, `marknest-v2.1.0.zip`) from [GitHub Releases](https://github.com/Monkey0803/marknest/releases/latest). Skip the **Source code** archives.
 2. Extract it to a permanent location. Find the folder that directly contains `manifest.json`.
 3. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select that folder.
 
 Open Marknest from Chrome’s Extensions menu. **The extension interface is in Simplified Chinese.** To get started, save the current page (收藏当前页面) or preview your Chrome bookmarks (预览 Chrome 书签) for import.
 
-> **Back up your library before upgrading. Keep the existing extension installed.** Close the side panel and management tab, extract the new files over the old ones, then reload Marknest on the extensions page. Upgrading to v2.0.0 preserves your existing Chrome sync setup. [Upgrade guide in Chinese](docs/releases/v2.0.0.md)
+> **Back up your library before upgrading. Keep the existing extension installed.** Close the side panel and management tab, extract the new files over the old ones, then reload Marknest on the extensions page. Your storage mode stays the same. The first local write converts the library to the v2.1.0 format. Older versions cannot read it directly. Export a full backup before downgrading. [Upgrade guide in Chinese](docs/releases/v2.1.0.md)
 
 <details>
 <summary>Optional download verification on macOS</summary>
@@ -47,7 +48,7 @@ Open Marknest from Chrome’s Extensions menu. **The extension interface is in S
 Download the matching `.zip.sha256` file alongside the ZIP. From that directory, run the following command with your release filename and check for `OK` before extracting.
 
 ```bash
-shasum -a 256 -c marknest-v2.0.0.zip.sha256
+shasum -a 256 -c marknest-v2.1.0.zip.sha256
 ```
 
 </details>
@@ -121,13 +122,26 @@ Open **数据与整理** (Data and organization) to check your storage mode and 
 
 **Chrome’s built-in bookmarks have a separate import setting.** Enable 设置 → 浏览器同步 to bring new bookmarks, renames, moves and deletions from Chrome into Marknest. For existing bookmarks, start with 预览 Chrome 书签.
 
-> **Export a backup before replacing data.** Restoring a full JSON or encrypted backup replaces bookmarks, groups, trash and settings. A PIN limits access in the interface. The local library, migration snapshots and ordinary JSON files remain unencrypted. Encrypted backups use a separate passphrase that cannot be recovered.
+> **Export a backup before replacing data.** Restoring a full JSON or encrypted backup replaces bookmarks, groups, trash and settings. A PIN limits access in the interface. The local library, history, migration snapshots and ordinary JSON files remain unencrypted. Encrypted backups use a separate passphrase that cannot be recovered.
+
+<details>
+<summary>Compare and restore earlier versions</summary>
+
+Open **数据与整理 → 本地备份与恢复 → 历史备份与文件恢复**. Marknest saves the last committed version before the first edit of the day and before operations such as replacing a library, bulk editing or migration.
+
+- Choose a copy to see how many bookmarks a full restore would add, update or remove. Select **导出此副本** to export it as plain JSON.
+- When the current library is readable and both PIN settings match, search for a bookmark or group. A partial restore replaces bookmarks with matching IDs and recreates missing parent groups. Other bookmarks and existing groups stay in place.
+- **恢复完整书签库** replaces the entire active library. In Chrome mode, the change can reach other devices.
+
+History stays on this device. Each mode defaults to 7 days and 128 MB. Choose 7 or 30 days and 32, 128 or 512 MB. Older copies can expire early when the size limit is reached. Export an encrypted backup outside the browser profile before uninstalling.
+
+</details>
 
 <details>
 <summary>Import from Chrome, HTML or JSON and export a full backup</summary>
 
 - Under 数据与整理, review additions, duplicates, group changes and estimated storage use. Refresh the preview if your library changes.
-- Chrome and HTML imports skip duplicate URLs. Chrome folders can become nested groups. With incremental import enabled, Chrome deletions move matching entries to the trash by default. Turning off 删除同步到回收站 makes those deletions permanent in Marknest.
+- Chrome and HTML imports skip duplicate URLs. Both preserve nested folders. HTML import keeps same-named folders under different parents separate. With incremental import enabled, Chrome deletions move matching entries to the trash by default. Turning off 删除同步到回收站 makes those deletions permanent in Marknest.
 - HTML exports include visible bookmarks only, excluding trash and locked private groups. Full JSON backups include private groups and trash. Keep these files private.
 - In either mode, select 导出加密备份 and enter a separate passphrase. To restore, open the backup in the same section and enter the original passphrase.
 
@@ -175,9 +189,9 @@ Capacity depends on the compressed size of URLs, titles, notes and other data. A
 <summary>How do I recover from read failures, missing chunks or unsynced changes?</summary>
 
 - A failed read pauses writes. Wait for Chrome to sync, then select 重新读取 to retry. If a write fails, saved local changes remain available. Retry after resolving network or quota issues.
-- If reads still fail, open 数据与整理 → 本地备份与恢复 and choose 查看与恢复. Export JSON first, then compare bookmark, group and trash counts. Selecting 恢复此版本 writes the chosen copy to sync storage.
+- If the library fails verification, use 查看与恢复 to inspect the latest snapshot or open 历史备份与文件恢复 to select a previous version or load a JSON or encrypted backup. Verify the contents before restoring. Marknest isolates damaged local records during a rebuild.
 - Restore a local draft or choose 保留云端版本 to discard the selected draft and keep the synced copy. Check for newer changes first. If a PIN is enabled, you’ll need it to view, export or restore a full copy.
-- Version 2.0.0 keeps the latest full snapshot and pending edits locally, without daily history. Save a backup outside the browser profile before removing Marknest or deleting the profile.
+- Wait for saving to finish before closing Chrome. A forced shutdown or insufficient disk space can prevent the last draft from being saved.
 
 </details>
 
@@ -209,7 +223,7 @@ Load `dist/` as an unpacked extension at `chrome://extensions`. Rebuild and relo
 
 After `npm run demo`, open the [light panel](http://127.0.0.1:8899/dev-preview/preview.html), [dark panel](http://127.0.0.1:8899/dev-preview/preview-dark.html), [management tab](http://127.0.0.1:8899/dev-preview/options.html), [open tabs](http://127.0.0.1:8899/dev-preview/preview.html?view=tabs) or [settings](http://127.0.0.1:8899/dev-preview/preview.html?settings=1). Set `PORT` to change the port.
 
-Browser tests use temporary Chrome profiles and cover legacy data recovery, imports, quota exhaustion, conflicting edits across windows and large local libraries. WebDAV tests use simulated responses. Verify compatibility with your server and Chrome sync across devices separately.
+Browser tests use temporary Chrome profiles and cover local format upgrades, corruption recovery, transaction rollback, nested HTML imports, quota exhaustion, conflicting edits across windows and large local libraries. WebDAV tests use simulated responses. Verify compatibility with your server and Chrome sync across devices separately.
 
 </details>
 

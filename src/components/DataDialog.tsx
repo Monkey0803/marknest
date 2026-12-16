@@ -116,8 +116,8 @@ export default function DataDialog({
     if (!file) return;
     setPlan(undefined);
     try {
-      const { items, unsupported } = parseHtml(await file.text(), { ...state, groups: visibleGroups });
-      await preview({ ...state, bookmarks: [...state.bookmarks, ...items] }, 'HTML', 0, unsupported);
+      const { items, groups, unsupported } = parseHtml(await file.text(), { ...state, groups: visibleGroups });
+      await preview({ ...state, groups: [...state.groups, ...groups], bookmarks: [...state.bookmarks, ...items] }, 'HTML', 0, unsupported);
     } catch {
       setMessage('导入失败：HTML 文件格式不正确');
     }

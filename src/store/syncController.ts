@@ -1,3 +1,4 @@
+import { checkpoint, historyRecord, restorePart, type Selection } from '../lib/history';
 import { deviceMode, deviceRecords, loadDevice, migrate, MODE, saveDevice, SIGNAL } from '../lib/device';
 import { pruneFailures } from '../lib/health';
 import type { AppState, SyncStatus } from '../types';
@@ -77,6 +78,12 @@ export class SyncController {
 
   start = () => {
     this.active = true;
+    const savePending = () => {
+      if (!this.draft || this.view.backups.some(b => b.id === this.draft?.id)) return;
+      try { localStorage.setItem('mn:closing:' + this.key, JSON.stringify({ device: this.view.device, draft: this.draft })); }
+      catch { /* 大库继续依赖已启动的异步草稿写入 */ }
+    };
+    globalThis.addEventListener?.('pagehide', savePending);
     let release: (() => void) | undefined;
     if ('query' in navigator.locks) {
       const lifetime = new Promise<void>(resolve => { release = resolve; });
@@ -97,6 +104,7 @@ export class SyncController {
     chrome.storage.onChanged.addListener(changed);
     this.requestRead();
     return () => {
+      globalThis.removeEventListener?.('pagehide', savePending);
       release?.();
       this.active = false;
       clearTimeout(this.timer);
@@ -121,6 +129,18 @@ export class SyncController {
       if (this.view.ready && this.revision && device !== this.view.device) return location.reload();
       if (device !== this.view.device) this.publish({ device });
       let backupWarning = false;
+      if (globalThis.localStorage) {
+        for (const key of Object.keys(localStorage).filter(k => k.startsWith('mn:closing:'))) {
+          let entry;
+          try { entry = JSON.parse(localStorage.getItem(key)!); }
+          catch { backupWarning = true; continue; }
+          if (!entry?.draft || typeof entry.draft.key !== 'string') { backupWarning = true; continue; }
+          const { device: mode, draft } = entry;
+          if (mode !== device || key !== 'mn:closing:' + draft.key || !draft.key.startsWith(DRAFT)) continue;
+          await writeDraft(draft, device);
+          localStorage.removeItem(key);
+        }
+      }
       const backups = await readBackups(() => { backupWarning = true; }, device);
       const complete = backups.find(b => !isDraft(b));
       this.publish({ backups, backupWarning });
@@ -173,7 +193,7 @@ export class SyncController {
     }
   }
 
-  commit = (update: (state: AppState) => AppState) => {
+  commit = (update: (state: AppState) => AppState, reason?: string) => {
     if (this.view.blocked || this.migrating) return;
     let state = update(this.view.state);
     if (state === this.view.state) return;
@@ -185,6 +205,7 @@ export class SyncController {
       }
     }
     const draft = snapshot(this.key, { state, revision: this.revision });
+    if (reason || this.draft?.reason) draft.reason = reason || this.draft?.reason;
     this.draft = draft;
     this.publish({ state, sync: this.status('local', '正在保存本地修改') });
     this.disk = this.persistDraft(draft);
@@ -194,7 +215,8 @@ export class SyncController {
 
   private async persistDraft(record: Backup) {
     try {
-      await writeDraft(record, this.view.device);
+      await writeDraft(record, this.view.device, () => this.draft === record);
+      if (record === this.draft) globalThis.localStorage?.removeItem('mn:closing:' + this.key);
       if (record === this.draft) {
         this.publish({
           backups: [record, ...this.view.backups.filter(b => b.key !== this.key)],
@@ -211,6 +233,13 @@ export class SyncController {
   private async upload(state: AppState, source?: Backup) {
     const { device } = this.view;
     if (await deviceMode() !== device) throw new VersionChanged();
+    const previous = this.view.backups.find(b => !isDraft(b));
+    if (previous && previous.revision === this.revision) {
+      const major = source?.key.startsWith('history:') || source?.key === 'file' || source && source.key !== this.key;
+      const bulk = previous.state.bookmarks.length !== state.bookmarks.length
+        && Math.abs(previous.state.bookmarks.length - state.bookmarks.length) > 1;
+      await checkpoint(device, previous, major ? '恢复前' : source?.reason || (bulk ? '批量修改前' : undefined));
+    }
     const saved = await (device ? saveDevice : saveState)(state, this.revision);
     this.revision = saved.revision;
     const complete = await saveComplete(saved, device);
@@ -259,6 +288,7 @@ export class SyncController {
       for (const local of [true, false]) {
         if ((await readBackups(undefined, local)).some(isDraft)) throw new Error('请先处理未保存的草稿');
       }
+      await checkpoint(device, this.view.backups.find(b => !isDraft(b)), '迁移前');
       await migrate(device, this.revision, state, keepChrome);
       location.reload();
     } catch (error) {
@@ -281,18 +311,21 @@ export class SyncController {
     return navigator.locks.request('mn:sync', () => this.read());
   };
 
-  resolve = (record: Backup, discard = false) => navigator.locks.request('mn:sync', async () => {
+  resolve = (record: Backup, discard = false, part?: Selection, expected?: AppState) => navigator.locks.request('mn:sync', async () => {
+    if (expected && this.view.state !== expected) return;
     if (!this.view.canRestore || this.view.sync.phase === 'syncing' || this.view.sync.phase === 'local') return;
     this.publish({ blocked: true, sync: this.status('syncing', '正在核对备份与云端版本') });
     try {
-      const selected = (await readBackups(undefined, this.view.device)).find(b => b.id === record.id);
+      const selected = record.key.startsWith('history:') ? await historyRecord(this.view.device, record.key)
+        : record.key === 'file' ? record : (await readBackups(undefined, this.view.device)).find(b => b.id === record.id);
       if (!selected) throw new VersionChanged();
       if (discard) {
         if (!isDraft(selected) || (await (this.view.device ? loadDevice() : loadState())).revision !== this.revision) throw new VersionChanged();
         await removeDraft(selected, this.view.device);
         if (this.draft?.id === selected.id) this.draft = undefined;
       } else {
-        await this.upload(selected.state, selected);
+        const next = part ? restorePart(this.view.state, selected.state, part) : selected.state;
+        await this.upload(next, selected);
       }
       await this.read();
     } catch (error) {

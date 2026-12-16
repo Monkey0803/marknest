@@ -264,6 +264,24 @@ for (const size of [10000, 30000, 50000]) {
     await page.locator('[data-bm-id="large-42"]').waitFor();
     assert.equal(await page.locator('.bm').count(), 1);
     t.diagnostic(`save ${Math.round(saved-start)} ms, reload ${Math.round(loaded-saved)} ms, scroll + search ${Math.round(performance.now()-loaded)} ms`);
+    if (size === 50000) {
+      await page.evaluate(() => {
+        const put = IDBObjectStore.prototype.put;
+        window.updated = [];
+        IDBObjectStore.prototype.put = function(value, key) {
+          if (key?.startsWith('row:')) window.updated.push(value.length);
+          return put.call(this, value, key);
+        };
+      });
+      const row = page.locator('[data-bm-id="large-42"]');
+      await row.locator('.bm__more').click();
+      await row.locator('[title="置顶"]').click();
+      await page.waitForFunction(() => window.updated.length && document.querySelector('.sync-badge--synced'));
+      const updated = await page.evaluate(() => window.updated);
+      assert.equal(updated.length, 1);
+      assert(updated[0] > 0 && updated[0] < 500);
+      t.diagnostic('Single pin rewrote one bookmark bucket of ' + updated[0] + ' records');
+    }
   });
 }
 
@@ -376,4 +394,172 @@ test('narrow panel links, selected group suggestion and undo', async t => {
   assert.equal(await page.evaluate(() => window.snapshot.bookmarks.find(b => b.id === 'review-3').groupId), null);
   await page.keyboard.press('Control+z');
   await page.waitForFunction(() => window.snapshot.bookmarks.find(b => b.id === 'review-2').groupId === null);
+});
+
+async function damageLibrary(page) {
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    const req = indexedDB.open('marknest-library');
+    req.onsuccess = () => {
+      const tx = req.result.transaction('records', 'readwrite');
+      const store = tx.objectStore('records');
+      const read = store.get('library');
+      read.onsuccess = () => store.put({ ...read.result, revision: 'bad' }, 'library');
+      tx.oncomplete = () => resolve();
+      tx.onabort = reject;
+    };
+  }));
+  await page.reload();
+  await page.locator('.recovery-page').waitFor();
+}
+
+test('device saves changed rows only, quarantines corruption and restores snapshot', async t => {
+  const { page, url } = await launchExtension(t);
+  await page.goto(url);
+  await changeMode(page, true);
+  await addBookmark(page, 'https://first.test/', 'First');
+  await page.locator('.sync-badge--synced').waitFor();
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    window.rows = [];
+    IDBObjectStore.prototype.put = function(value, key) {
+      if (key?.startsWith('row:')) window.rows.push(key);
+      return put.call(this, value, key);
+    };
+  });
+  await addBookmark(page, 'https://second.test/', 'Second');
+  await page.locator('.sync-badge--synced').waitFor();
+  assert.equal(await page.evaluate(() => window.rows.length), 1);
+  await damageLibrary(page);
+  await page.getByText('查看与恢复').click();
+  page.once('dialog', d => d.accept());
+  await page.getByText('恢复此版本').click();
+  await page.getByText('Second', { exact: true }).waitFor();
+  await page.reload();
+  await page.getByText('First', { exact: true }).waitFor();
+  assert(await page.evaluate(() => new Promise(resolve => {
+    const req = indexedDB.open('marknest-library');
+    req.onsuccess = () => {
+      const keys = req.result.transaction('records').objectStore('records').getAllKeys();
+      keys.onsuccess = () => resolve(keys.result.some(k => k.startsWith('quarantine:')));
+    };
+  })));
+});
+
+test('HTML restores same-name nested folders and history rolls back the import', async t => {
+  const { page, url } = await launchExtension(t);
+  await page.goto(url);
+  await watchSnapshots(page);
+  await addBookmark(page, 'https://initial.test/', 'Initial');
+  await page.waitForFunction(() => window.snapshot?.bookmarks.length === 1);
+  const open = page.locator('[title="数据与整理"]');
+  await open.click();
+  const html = '<DL>' + ['A', 'B'].map(name =>
+    `<DT><H3>${name}</H3><DL><DT><H3>Docs</H3><DL><DT><A HREF="https://example.test/${name}">${name}</A></DL></DL>`).join('') + '</DL>';
+  await page.locator('input[accept="text/html,.html"]').setInputFiles({
+    name: 'folders.html', mimeType: 'text/html', buffer: Buffer.from(html),
+  });
+  await page.getByText('确认导入', { exact: true }).click();
+  await page.waitForFunction(() => window.snapshot?.bookmarks.length === 3);
+  const state = await page.evaluate(() => window.snapshot);
+  assert.equal(state.groups.length, 4);
+  assert.notEqual(state.bookmarks[1].groupId, state.bookmarks[2].groupId);
+  await open.click();
+  await page.locator('.history-panel summary').click();
+  await page.locator('.history-panel .btn--block').first().click();
+  page.once('dialog', d => d.accept());
+  await page.getByText('恢复完整书签库').click();
+  await page.waitForFunction(() => window.snapshot?.bookmarks.length === 1);
+});
+
+test('failed header write rolls back row changes and retry succeeds', async t => {
+  const { page, url } = await launchExtension(t);
+  await page.goto(url);
+  await changeMode(page, true);
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function(value, key) {
+      if (key === 'library') {
+        IDBObjectStore.prototype.put = put;
+        throw new Error('simulated header failure');
+      }
+      return put.call(this, value, key);
+    };
+  });
+  await addBookmark(page, 'https://atomic.test/', 'Atomic');
+  await page.locator('.sync-badge--error').waitFor();
+  const rows = await page.evaluate(() => new Promise(resolve => {
+    const req = indexedDB.open('marknest-library');
+    req.onsuccess = () => {
+      const keys = req.result.transaction('records').objectStore('records').getAllKeys();
+      keys.onsuccess = () => resolve(keys.result.filter(k => k.startsWith('row:')));
+    };
+  }));
+  assert.deepEqual(rows, []);
+  await page.locator('.sync-badge').click();
+  await page.locator('.sync-badge--synced').waitFor();
+  await page.reload();
+  await page.getByText('Atomic', { exact: true }).waitFor();
+});
+
+test('pagehide retains a draft even before the async write starts', async t => {
+  const { page, url } = await launchExtension(t);
+  await page.goto(url);
+  await changeMode(page, true);
+  await page.evaluate(() => {
+    const request = navigator.locks.request.bind(navigator.locks);
+    navigator.locks.request = (name, ...args) => name.startsWith('mn:draft:') ? new Promise(() => {}) : request(name, ...args);
+  });
+  await addBookmark(page, 'https://early.test/', 'Early');
+  await page.reload();
+  const draft = page.locator('.recovery__item').filter({ hasText: '未同步修改' });
+  await draft.getByText('查看与恢复').click();
+  page.once('dialog', d => d.accept());
+  await draft.getByText('恢复此版本').click();
+  await page.getByText('Early', { exact: true }).waitFor();
+});
+
+test('2.0 embedded library converts on first edit and encrypted file rebuilds a broken library', async t => {
+  const { page, url } = await launchExtension(t);
+  await page.goto(url);
+  await changeMode(page, true);
+  await addBookmark(page, 'https://old.test/', 'Legacy');
+  await page.locator('.sync-badge--synced').waitFor();
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    const db = indexedDB.open('marknest-library');
+    db.onsuccess = () => {
+      const tx = db.result.transaction('records', 'readwrite');
+      const store = tx.objectStore('records');
+      const header = store.get('library');
+      const all = store.getAll(IDBKeyRange.bound('row:', 'row;'));
+      all.onsuccess = () => {
+        const { state, revision, baseline } = header.result;
+        store.put({ revision, baseline, state: { ...state, bookmarks: all.result.flat() } }, 'library');
+        store.delete(IDBKeyRange.bound('row:', 'row;'));
+      };
+      tx.oncomplete = () => resolve();
+      tx.onabort = reject;
+    };
+  }));
+  await page.reload();
+  await page.getByText('Legacy', { exact: true }).waitFor();
+  await addBookmark(page, 'https://after.test/', 'After upgrade');
+  await page.locator('.sync-badge--synced').waitFor();
+  await page.reload();
+  await page.getByText('Legacy', { exact: true }).waitFor();
+  await page.locator('[title="数据与整理"]').click();
+  await page.locator('.storage-tools summary').click();
+  await page.getByPlaceholder('备份口令', { exact: true }).fill('secret');
+  const downloaded = page.waitForEvent('download');
+  await page.getByText('导出加密备份').click();
+  const buffer = await readFile(await (await downloaded).path());
+  await damageLibrary(page);
+  await page.locator('.history-panel summary').click();
+  await page.getByPlaceholder('加密备份口令，普通 JSON 留空').fill('secret');
+  await page.locator('.history-panel input[type=file]').setInputFiles({
+    name: 'encrypted.json', mimeType: 'application/json', buffer,
+  });
+  page.once('dialog', d => d.accept());
+  await page.getByText('恢复完整书签库').click();
+  await page.getByText('After upgrade', { exact: true }).waitFor();
+  await page.getByText('Legacy', { exact: true }).waitFor();
 });
