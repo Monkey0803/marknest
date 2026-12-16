@@ -1,4 +1,6 @@
 import React from 'react';
+import type { OpenPage } from '../lib/sidebar';
+import { loadFavicon } from '../lib/faviconLoader';
 import type { Bookmark, Group } from '../types';
 import {
   colorFromString, faviconCandidates, getHost, highlightSegments, relativeTime, rememberFavicon,
@@ -11,6 +13,8 @@ import SaveToGroupMenu from './SaveToGroupMenu';
 
 interface Props {
   bookmark: Bookmark;
+  openPage?: OpenPage;
+  onSwitchTab: (page: OpenPage) => void;
   group?: Group;
   /** 分组完整层级路径，用于 chip 的 tooltip（同名子分组可区分） */
   groupPathText?: string;
@@ -19,15 +23,15 @@ interface Props {
   view: 'grid' | 'list';
   highlighted?: boolean;
   /** 当前搜索关键词，用于在标题/域名/备注里高亮命中片段 */
-  query?: string;
+  query?: string[];
   /** 多选模式：卡片左侧出现勾选圈，点击卡片不再直接打开 */
   selectMode?: boolean;
   selected?: boolean;
   /** 键盘导航的当前焦点卡片 */
   focused?: boolean;
-  /** 「定位当前页面书签」命中后的临时高亮 */
+  /** 「定位当前页面书签」命中后的高亮 */
   located?: boolean;
-  onToggleSelect?: (bm: Bookmark) => void;
+  onToggleSelect?: (bm: Bookmark, range: boolean) => void;
   onOpen: (bm: Bookmark) => void;
   onEdit: (bm: Bookmark) => void;
   onDelete: (bm: Bookmark) => void;
@@ -45,8 +49,8 @@ interface Props {
 }
 
 /** 按 query 命中位置渲染文本，命中片段加 <mark> 高亮 */
-function Hl({ text, query }: { text: string; query?: string }) {
-  if (!query || !query.trim()) return <>{text}</>;
+function Hl({ text, query }: { text: string; query?: string[] }) {
+  if (!query?.length) return <>{text}</>;
   const segs = highlightSegments(text, query);
   return (
     <>
@@ -61,14 +65,22 @@ function Favicon({ bm }: { bm: Bookmark }) {
   const candidates = React.useMemo(() => faviconCandidates(bm), [bm.url, bm.favicon]);
   const [idx, setIdx] = React.useState(0);
   const [loadedSrc, setLoadedSrc] = React.useState<string | null>(null);
+  const image = React.useRef<HTMLImageElement>(null);
+  const src = candidates[idx];
   React.useEffect(() => {
-    setIdx(0);
-    setLoadedSrc(null);
-  }, [bm.url, bm.favicon]);
+    if (!src || !image.current) return;
+    return loadFavicon(image.current, src, ok => {
+      if (!ok) setIdx(i => i + 1);
+      else {
+        rememberFavicon(bm.url, src);
+        setLoadedSrc(src);
+      }
+    });
+  }, [src, bm.url]);
 
   const color = colorFromString(getHost(bm.url));
   const letter = (bm.title || getHost(bm.url)).charAt(0).toUpperCase();
-  const src = idx < candidates.length ? candidates[idx] : null;
+
 
   return (
     <span className="bm-favicon-wrap">
@@ -78,16 +90,10 @@ function Favicon({ bm }: { bm: Bookmark }) {
       {src && (
         <img
           key={`${bm.id}-${idx}`}
-          src={src}
+          ref={image}
           className={`bm-favicon bm-favicon--remote ${loadedSrc === src ? 'is-loaded' : ''}`}
           alt=""
-          loading="lazy"
           decoding="async"
-          onLoad={() => {
-            rememberFavicon(bm.url, src);
-            setLoadedSrc(src);
-          }}
-          onError={() => setIdx((i) => i + 1)}
           referrerPolicy="no-referrer"
         />
       )}
@@ -96,11 +102,13 @@ function Favicon({ bm }: { bm: Bookmark }) {
 }
 
 export default function BookmarkRow({
-  bookmark: bm, group, groupPathText, groups, allBookmarks, view, highlighted, query,
+  bookmark: bm, openPage, onSwitchTab, group, groupPathText, groups, allBookmarks, view, highlighted, query,
   selectMode, selected, focused, located, onToggleSelect, onOpen, onEdit, onDelete,
   onTogglePin, onToggleReadLater, onCopyLink, onMoveToGroup, onRequestCreateGroup, onTagClick,
   onDragStart, onDragOver, onDrop, onDragEnd, isDragging,
 }: Props) {
+  const [actionsOpen, setActionsOpen] = React.useState(false);
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
   const [tagsExpanded, setTagsExpanded] = React.useState(false);
   const [moveAnchor, setMoveAnchor] = React.useState<DOMRect | null>(null);
   const COLLAPSED_TAGS = 3;
@@ -129,13 +137,13 @@ export default function BookmarkRow({
         if (!selectMode) return;
         // 多选模式下整卡点击即切换勾选，避免误打开
         if ((e.target as HTMLElement).closest('button, a, input')) return;
-        onToggleSelect?.(bm);
+        onToggleSelect?.(bm, e.shiftKey);
       }}
     >
       {selectMode && (
         <button
           className={`bm__check ${selected ? 'is-checked' : ''}`}
-          onClick={(e) => { e.stopPropagation(); onToggleSelect?.(bm); }}
+          onClick={(e) => { e.stopPropagation(); onToggleSelect?.(bm, e.shiftKey); }}
           aria-pressed={!!selected}
           aria-label={selected ? `取消选择 ${bm.title}` : `选择 ${bm.title}`}
         >
@@ -149,16 +157,24 @@ export default function BookmarkRow({
         aria-label={`打开书签 ${bm.title}`}
         onClick={() => { if (!selectMode) onOpen(bm); }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && !selectMode) onOpen(bm);
+          if (e.key === 'Enter' && e.target === e.currentTarget && !selectMode) onOpen(bm);
         }}
       >
-        <Favicon bm={bm} />
+        <Favicon key={bm.url + bm.favicon} bm={bm} />
         <div className="bm__info">
           <div className="bm__title-row">
             <span className="bm__title" title={bm.title}><Hl text={bm.title} query={query} /></span>
+            {openPage && !selectMode && (
+              <button className={`bm__open-tab ${openPage.current ? 'is-current' : ''}`}
+                aria-label={`切换到已打开的标签页 ${bm.title}`} title="切换到已打开的标签页"
+                onKeyDown={e => e.stopPropagation()}
+                onClick={e => { e.stopPropagation(); onSwitchTab(openPage); }}>
+                {openPage.current ? '当前' : '已打开'}
+              </button>
+            )}
             {bm.pinned && <IconPin size={12} className="bm__pin-mark" />}
             {bm.readLater && <span className="bm__pin-mark" title="稍后阅读"><IconReadingList size={12} /></span>}
-            {bm.archived && <span className="bm__pin-mark bm__archived" title="已归档：存于本地，不占同步配额">归档</span>}
+            {bm.archived && <span className="bm__pin-mark bm__archived" title="已归档，仍参与同步">归档</span>}
           </div>
           <span className="bm__url"><Hl text={getHost(bm.url)} query={query} /></span>
           {bm.description && <p className="bm__desc"><Hl text={bm.description} query={query} /></p>}
@@ -170,7 +186,7 @@ export default function BookmarkRow({
                 title={groupPathText ? `分组：${groupPathText}` : `分组：${group.name}`}
               >
                 <span className="bm__group-dot" style={{ background: group.color }} />
-                {group.name}
+                <span>{group.name}</span>
               </span>
             )}
             {visibleTags.map((t) => (
@@ -180,7 +196,7 @@ export default function BookmarkRow({
                 onClick={(e) => { e.stopPropagation(); onTagClick(t); }}
                 title={`筛选标签 ${t}`}
               >
-                <IconTag size={10} /> {t}
+                <IconTag size={10} /> <span>{t}</span>
               </button>
             ))}
             {hiddenTags.length > 0 && (
@@ -202,57 +218,80 @@ export default function BookmarkRow({
         </div>
       </div>
 
-      <div className="bm__actions">
-        <button
-          className={`icon-btn icon-btn--sm ${bm.pinned ? 'is-active' : ''}`}
-          onClick={() => onTogglePin(bm)}
-          title={bm.pinned ? '取消置顶' : '置顶'}
-          aria-label={bm.pinned ? '取消置顶' : '置顶'}
-        >
-          <IconPin size={14} />
-        </button>
-        <button
-          className={`icon-btn icon-btn--sm ${bm.readLater ? 'is-active' : ''}`}
-          onClick={() => onToggleReadLater(bm)}
-          title={bm.readLater ? '移出阅读清单（标记已读）' : '加入阅读清单（稍后阅读）'}
-          aria-label={bm.readLater ? `把 ${bm.title} 移出阅读清单` : `把 ${bm.title} 加入阅读清单`}
-        >
-          <IconReadingList size={14} />
-        </button>
-        <button
-          className="icon-btn icon-btn--sm"
-          onClick={(e) => setMoveAnchor(e.currentTarget.getBoundingClientRect())}
-          title="移动到分组"
-          aria-label={`移动「${bm.title}」到其他分组`}
-        >
-          <IconMoveTo size={14} />
-        </button>
-        <button
-          className="icon-btn icon-btn--sm"
-          onClick={() => onCopyLink(bm)}
-          title="复制链接"
-          aria-label={`复制「${bm.title}」的链接`}
-        >
-          <IconCopy size={14} />
-        </button>
-        <button
-          className="icon-btn icon-btn--sm"
-          onClick={() => onEdit(bm)}
-          title="编辑"
-          aria-label={`编辑 ${bm.title}`}
-        >
-          <IconPencil size={14} />
-        </button>
-        <button
-          className="icon-btn icon-btn--sm icon-btn--danger"
-          onClick={() => onDelete(bm)}
-          title="删除"
-          aria-label={`删除 ${bm.title}`}
-        >
-          <IconTrash size={14} />
-        </button>
-        <span className="bm__drag" title="拖动排序"><IconDots size={14} /></span>
-      </div>
+      {!selectMode && (
+        <div className="bm__tools"
+          onBlur={e => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setActionsOpen(false);
+          }}
+          onKeyDown={e => {
+            if (e.key === 'Escape' && actionsOpen) {
+              e.preventDefault();
+              e.stopPropagation();
+              setActionsOpen(false);
+              triggerRef.current?.focus();
+            }
+          }}>
+          <button ref={triggerRef} className="icon-btn bm__more" title="书签操作"
+            aria-label={`书签操作 ${bm.title}`} aria-expanded={actionsOpen}
+            onClick={() => setActionsOpen(v => !v)}>
+            <IconDots size={17} />
+          </button>
+          <div className="bm__actions" role="group" aria-label="书签操作" hidden={!actionsOpen}
+            onClick={() => {
+              setActionsOpen(false);
+              triggerRef.current?.focus();
+            }}>
+            <button
+              className={`icon-btn icon-btn--sm ${bm.pinned ? 'is-active' : ''}`}
+              onClick={() => onTogglePin(bm)}
+              title={bm.pinned ? '取消置顶' : '置顶'}
+              aria-label={bm.pinned ? '取消置顶' : '置顶'}
+            >
+              <IconPin size={14} />
+            </button>
+            <button
+              className={`icon-btn icon-btn--sm ${bm.readLater ? 'is-active' : ''}`}
+              onClick={() => onToggleReadLater(bm)}
+              title={bm.readLater ? '移出阅读清单（标记已读）' : '加入阅读清单（稍后阅读）'}
+              aria-label={bm.readLater ? `把 ${bm.title} 移出阅读清单` : `把 ${bm.title} 加入阅读清单`}
+            >
+              <IconReadingList size={14} />
+            </button>
+            <button
+              className="icon-btn icon-btn--sm"
+              onClick={(e) => setMoveAnchor(e.currentTarget.getBoundingClientRect())}
+              title="移动到分组"
+              aria-label={`移动「${bm.title}」到其他分组`}
+            >
+              <IconMoveTo size={14} />
+            </button>
+            <button
+              className="icon-btn icon-btn--sm"
+              onClick={() => onCopyLink(bm)}
+              title="复制链接"
+              aria-label={`复制「${bm.title}」的链接`}
+            >
+              <IconCopy size={14} />
+            </button>
+            <button
+              className="icon-btn icon-btn--sm"
+              onClick={() => onEdit(bm)}
+              title="编辑"
+              aria-label={`编辑 ${bm.title}`}
+            >
+              <IconPencil size={14} />
+            </button>
+            <button
+              className="icon-btn icon-btn--sm icon-btn--danger"
+              onClick={() => onDelete(bm)}
+              title="删除"
+              aria-label={`删除 ${bm.title}`}
+            >
+              <IconTrash size={14} />
+            </button>
+          </div>
+        </div>
+      )}
 
       <button
         className="bm__goto"

@@ -20,9 +20,7 @@ export default function RecycleBinDialog({ open, bookmarks, onClose, onRestore, 
   const [q, setQ] = useState('');
 
   if (!open) return null;
-  const trashed = bookmarks
-    .filter((b) => b.deletedAt)
-    .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
+  const trashed = bookmarks;
   const shown = q.trim()
     ? trashed.filter((b) => `${b.title} ${b.url}`.toLowerCase().includes(q.trim().toLowerCase()))
     : trashed;

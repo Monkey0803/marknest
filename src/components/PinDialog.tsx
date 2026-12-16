@@ -38,7 +38,7 @@ export default function PinDialog({ open, hash, groupName, onClose, onUnlocked }
           <button className="icon-btn" onClick={onClose} aria-label="关闭"><IconClose size={18} /></button>
         </div>
         <div className="modal__body">
-          <p className="hint">「{groupName}」是私密分组，请输入 PIN 查看其中的书签。</p>
+          <p className="hint">{groupName ? `「${groupName}」是私密分组，请输入 PIN 查看其中的书签。` : '此操作涉及受保护的数据，请输入 PIN。若备份的 PIN 不同，还需验证备份 PIN。'}</p>
           <label className="field">
             <span>PIN</span>
             <input type="password" value={pin} onChange={(e) => { setPin(e.target.value); setError(''); }} onKeyDown={(e) => { if (e.key === 'Enter') submit(); }} placeholder="输入 PIN" autoFocus />
@@ -52,4 +52,25 @@ export default function PinDialog({ open, hash, groupName, onClose, onUnlocked }
       </div>
     </div>
   );
+}
+
+/** 保护完整数据操作。恢复不同 PIN 时，同时验证当前库和目标副本。 */
+export function usePinGate() {
+  const [request, setRequest] = useState<{ hashes: string[]; run: () => void } | null>(null);
+  const authorize = (values: (string | undefined)[], run: () => void) => {
+    const hashes = [...new Set(values.filter((v): v is string => !!v))];
+    if (hashes.length) setRequest({ hashes, run });
+    else run();
+  };
+  const dialog = request && (
+    <PinDialog key={request.hashes[0]} open hash={request.hashes[0]} groupName=""
+      onClose={() => setRequest(null)}
+      onUnlocked={() => {
+        const rest = request.hashes.slice(1);
+        if (rest.length) setRequest({ ...request, hashes: rest });
+        else { setRequest(null); request.run(); }
+      }}
+    />
+  );
+  return { authorize, dialog };
 }

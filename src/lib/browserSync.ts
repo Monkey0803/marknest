@@ -1,3 +1,4 @@
+import { pruneFailures } from './health';
 /**
  * 浏览器书签增量同步（前端侧）
  * ---------------------------------------------------------------------------
@@ -8,7 +9,8 @@
 
 import type { AppState, Bookmark, Group } from '../types';
 import { groupSubtreeIds, uid } from './utils';
-import { autoTagsFor, stripTrackingParams } from './features';
+import { bookmarkUrl, makeBookmark } from './bookmark';
+import { isBrowserRoot } from './browserImport';
 
 export const BROWSER_EVENTS_KEY = 'mn:browser-events';
 
@@ -18,22 +20,6 @@ export type BrowserBmEvent =
   /** 删除事件；文件夹删除时 descendantIds 携带被一并删除的后代书签 id */
   | { type: 'removed'; nodeId: string; descendantIds?: string[]; at: number }
   | { type: 'moved'; nodeId: string; parentId: string | null; at: number };
-
-/** 读取队列 */
-export async function readBrowserEvents(): Promise<BrowserBmEvent[]> {
-  try {
-    const obj = await chrome.storage.local.get(BROWSER_EVENTS_KEY);
-    const list = obj[BROWSER_EVENTS_KEY] as BrowserBmEvent[] | undefined;
-    return Array.isArray(list) ? list : [];
-  } catch {
-    return [];
-  }
-}
-
-/** 清空队列（消费成功后调用；消费前先读取，避免并发写入丢失） */
-export async function clearBrowserEvents(): Promise<void> {
-  await chrome.storage.local.remove(BROWSER_EVENTS_KEY).catch(() => {});
-}
 
 export interface MergeResult {
   state: AppState;
@@ -50,144 +36,107 @@ export interface MergeResult {
  * - removed：软删除进回收站（syncRemovals）或彻底移除。
  */
 export function mergeBrowserEvents(state: AppState, events: BrowserBmEvent[]): MergeResult {
-  if (!events.length) return { state, added: 0, updated: 0, removed: 0 };
-  const settings = state.settings;
+  const { settings } = state;
+  const { syncFolders, syncRemovals } = settings.browserSync;
   const folderMap = { ...settings.browserSync.folderMap };
+  const groups = new Map(state.groups.map(g => [g.id, g]));
   const byBrowserId = new Map<string, Bookmark>();
-  state.bookmarks.forEach((b) => { if (b.browserId) byBrowserId.set(b.browserId, b); });
-
-  let bookmarks = [...state.bookmarks];
-  let groups = [...state.groups];
+  for (const bm of state.bookmarks) if (bm.browserId) byBrowserId.set(bm.browserId, bm);
+  // 旧备份可能有多个本地条目关联同一节点，更新时只替换索引命中的那一条。
+  const indexed = new Set(byBrowserId.values());
+  const created: Bookmark[] = [];
   let added = 0;
   let updated = 0;
   let removed = 0;
+  let foldersChanged = false;
   const now = Date.now();
 
-  const groupForParent = (parentId: string | null): string | null => {
-    if (!settings.browserSync.syncFolders || !parentId) return null;
-    if (folderMap[parentId]) return folderMap[parentId];
-    // 文件夹本身尚未建立映射：创建一个分组（名称稍后由文件夹 created 事件补上或保持默认）
-    const g: Group = {
-      id: uid(),
-      name: '浏览器书签',
-      color: '#8a8f98',
-      createdAt: now,
-      order: now + groups.length,
-      parentId: null,
+  const createFolder = (id: string, name: string, parentId: string | null) => {
+    const group: Group = {
+      id: uid(), name, color: '#8a8f98', createdAt: now,
+      order: now + groups.size, parentId,
     };
-    groups = [...groups, g];
-    folderMap[parentId] = g.id;
-    return g.id;
+    groups.set(group.id, group);
+    folderMap[id] = group.id;
+    foldersChanged = true;
+    return group.id;
+  };
+
+  const groupForParent = (id: string | null): string | null => {
+    if (!syncFolders || !id) return null;
+    if (groups.has(folderMap[id])) return folderMap[id];
+    return isBrowserRoot(id) ? null : createFolder(id, '浏览器书签', null);
   };
 
   for (const ev of events) {
+    const bm = byBrowserId.get(ev.nodeId);
+    const folder = groups.get(folderMap[ev.nodeId]);
     if (ev.type === 'created') {
-      if (byBrowserId.has(ev.nodeId)) continue;
-      if (!/^https?:\/\//i.test(ev.url)) {
-        // 文件夹：记录文件夹 id → 分组（供其子节点归属）
-        if (settings.browserSync.syncFolders && !folderMap[ev.nodeId]) {
-          const g: Group = {
-            id: uid(), name: ev.title || '浏览器文件夹', color: '#8a8f98',
-            createdAt: now, order: now + groups.length, parentId: groupForParent(ev.parentId),
-          };
-          groups = [...groups, g];
-          folderMap[ev.nodeId] = g.id;
-        }
+      if (bm) continue;
+      if (!ev.url) {
+        if (!syncFolders || folder || isBrowserRoot(ev.nodeId)) continue;
+        createFolder(ev.nodeId, ev.title || '浏览器文件夹', groupForParent(ev.parentId));
         continue;
       }
-      const gid = groupForParent(ev.parentId);
-      const cleanUrl = settings.stripTracking ? stripTrackingParams(ev.url) : ev.url;
-      const title = ev.title || ev.url;
-      // 自动打标签：与标签页收藏/右键收藏/全量导入口径一致
-      const tags = autoTagsFor(settings.autoTagRules, { tags: [], url: cleanUrl, title });
-      const bm: Bookmark = {
-        id: uid(), title, url: cleanUrl, description: '', groupId: gid,
-        tags, favicon: '', createdAt: now, updatedAt: now, visitedAt: 0, visits: 0,
-        pinned: false, order: now + added, browserId: ev.nodeId,
-      };
-      bookmarks = [bm, ...bookmarks];
-      byBrowserId.set(ev.nodeId, bm);
-      added += 1;
+      if (!/^https?:\/\//i.test(ev.url)) continue;
+      const item = makeBookmark({
+        url: ev.url, title: ev.title || ev.url, groupId: groupForParent(ev.parentId),
+      }, settings, now + added);
+      const next = { ...item, browserId: ev.nodeId };
+      created.push(next);
+      indexed.add(next);
+      byBrowserId.set(ev.nodeId, next);
+      added++;
     } else if (ev.type === 'changed') {
-      // 文件夹改名：folderMap 命中说明是文件夹（书签由 byBrowserId 索引）
-      const folderGroupId = folderMap[ev.nodeId];
-      if (folderGroupId) {
-        if (ev.title !== undefined) {
-          groups = groups.map((g) => g.id === folderGroupId ? { ...g, name: ev.title! } : g);
-          updated += 1;
-        }
-        continue;
-      }
-      const bm = byBrowserId.get(ev.nodeId);
-      if (!bm) continue;
-      const cleanChangedUrl = ev.url && /^https?:\/\//i.test(ev.url)
-        ? (settings.stripTracking ? stripTrackingParams(ev.url) : ev.url)
-        : undefined;
-      bookmarks = bookmarks.map((b) => b.id === bm.id
-        ? {
-            ...b,
-            ...(ev.title !== undefined ? { title: ev.title } : {}),
-            ...(cleanChangedUrl ? { url: cleanChangedUrl } : {}),
-            updatedAt: now,
-          }
-        : b);
-      updated += 1;
+      if (bm) {
+        const title = ev.title ?? bm.title;
+        const url = ev.url && /^https?:\/\//i.test(ev.url) ? bookmarkUrl(ev.url, settings) : bm.url;
+        if (title === bm.title && url === bm.url) continue;
+        byBrowserId.set(ev.nodeId, { ...bm, title, url, updatedAt: now });
+      } else if (syncFolders && folder && ev.title !== undefined && folder.name !== ev.title) {
+        groups.set(folder.id, { ...folder, name: ev.title });
+      } else continue;
+      updated++;
     } else if (ev.type === 'moved') {
-      // 文件夹移动：更新对应分组的 parentId（带防环校验）
-      const folderGroupId = folderMap[ev.nodeId];
-      if (folderGroupId) {
-        const targetParent = groupForParent(ev.parentId);
-        // 不能把分组挂到自己或自己的后代下
-        if (targetParent && groupSubtreeIds(groups, folderGroupId).has(targetParent)) continue;
-        groups = groups.map((g) => g.id === folderGroupId ? { ...g, parentId: targetParent } : g);
-        updated += 1;
-        continue;
+      if (!syncFolders || (!bm && !folder)) continue;
+      const parentId = groupForParent(ev.parentId);
+      if (bm) {
+        if (bm.groupId === parentId) continue;
+        byBrowserId.set(ev.nodeId, { ...bm, groupId: parentId, updatedAt: now });
+      } else if (folder) {
+        if (folder.parentId === parentId || (parentId && groupSubtreeIds([...groups.values()], folder.id).has(parentId))) continue;
+        groups.set(folder.id, { ...folder, parentId });
       }
-      const bm = byBrowserId.get(ev.nodeId);
-      if (!bm) continue;
-      const gid = groupForParent(ev.parentId);
-      bookmarks = bookmarks.map((b) => b.id === bm.id ? { ...b, groupId: gid, updatedAt: now } : b);
-      updated += 1;
+      updated++;
     } else if (ev.type === 'removed') {
-      const bm = byBrowserId.get(ev.nodeId);
-      // 文件夹删除：后台随事件带来的后代书签一并处理，并清掉文件夹映射
-      const folderGroupId = folderMap[ev.nodeId];
-      if (folderGroupId || !bm) {
-        if (folderGroupId) delete folderMap[ev.nodeId];
-        const descendants = new Set(ev.descendantIds ?? []);
-        if (descendants.size) {
-          if (settings.browserSync.syncRemovals) {
-            bookmarks = bookmarks.map((b) => b.browserId && descendants.has(b.browserId)
-              ? { ...b, deletedAt: now, updatedAt: now }
-              : b);
-          } else {
-            bookmarks = bookmarks.filter((b) => !(b.browserId && descendants.has(b.browserId)));
-          }
-          removed += descendants.size;
-          descendants.forEach((id) => byBrowserId.delete(id));
+      for (const id of [ev.nodeId, ...(ev.descendantIds ?? [])]) {
+        if (Object.hasOwn(folderMap, id)) {
+          delete folderMap[id];
+          foldersChanged = true;
         }
-        continue;
+        const item = byBrowserId.get(id);
+        if (!item || (syncRemovals && item.deletedAt)) continue;
+        if (syncRemovals) byBrowserId.set(id, { ...item, deletedAt: now, updatedAt: now });
+        else byBrowserId.delete(id);
+        removed++;
       }
-      if (settings.browserSync.syncRemovals) {
-        bookmarks = bookmarks.map((b) => b.id === bm.id
-          ? { ...b, deletedAt: now, updatedAt: now }
-          : b);
-      } else {
-        bookmarks = bookmarks.filter((b) => b.id !== bm.id);
-      }
-      byBrowserId.delete(ev.nodeId);
-      removed += 1;
     }
   }
 
+  if (!foldersChanged && !added && !updated && !removed) return { state, added, updated, removed };
+  // 用节点索引依次合并同批事件，最后按原顺序一次性生成列表。
+  const bookmarks: Bookmark[] = [];
+  for (const item of [...created.reverse(), ...state.bookmarks]) {
+    const latest = item.browserId && indexed.has(item) ? byBrowserId.get(item.browserId) : item;
+    if (latest) bookmarks.push(latest);
+  }
   return {
     state: {
-      ...state,
-      bookmarks,
-      groups,
+      ...state, bookmarks, groups: [...groups.values()],
       settings: {
-        ...settings,
-        browserSync: { ...settings.browserSync, folderMap, lastSyncedAt: now },
+        ...settings, browserSync: { ...settings.browserSync, folderMap, lastSyncedAt: now },
+        healthMonitor: { ...settings.healthMonitor,
+          deadIds: pruneFailures(state.bookmarks, bookmarks, settings.healthMonitor.deadIds) },
       },
     },
     added, updated, removed,

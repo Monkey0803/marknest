@@ -26,13 +26,15 @@
  * 分层存储的跨设备一致性：
  *   chrome.storage.local 不跨设备，因此归档书签若只写 local，在其它设备会「消失」，
  *   且一旦对方写入就把不含归档的快照固化。故归档书签同样参与 sync 分片（保证跨设备一致），
- *   local 另存一份完整副本作为兜底与离线浏览；loadState 以 sync 为权威、local 仅补缺口。
+ *   local 另存一份完整副本作为兜底与离线浏览。
  */
 
 import type { AppState, Bookmark, Group, Settings } from '../types';
 
+import { buildV3Payload, byteLen, decodeChunks, digest } from './chunks';
+
 const PREFIX = 'mn:';
-const META_KEY = `${PREFIX}meta`;
+export const META_KEY = `${PREFIX}meta`;
 const SETTINGS_KEY = `${PREFIX}settings`;
 const BM_PREFIX = `${PREFIX}bm:`;
 const GR_PREFIX = `${PREFIX}gr:`;
@@ -41,14 +43,11 @@ const BG_PREFIX = `${PREFIX}bg:`;
 const GRP_PREFIX = `${PREFIX}grp:`;
 /** 右键菜单收藏的待处理队列：service worker 写入，前端消费后清空，避免在后台重复实现 v3 分片逻辑 */
 export const PENDING_ADD_KEY = `${PREFIX}pending-add`;
-const CHUNK_LIMIT = 6000; // 保守阈值，低于 8KB 官方上限
-/** v3 书签分组的原始字节目标值：约 50 条/组，压缩后 base64 约 4~5KB（低于单 key 限制） */
-const GROUP_RAW_LIMIT = 20_000;
-
 /** chrome.storage.sync 总配额（字节） */
 export const SYNC_QUOTA = 100_000;
 
 interface Meta {
+  checksum?: string;
   version: number;
   /** v2 压缩格式的分片数 */
   dataChunks?: number;
@@ -67,50 +66,10 @@ interface Meta {
   themeMigrated?: boolean;
 }
 
-/* ----------------------- gzip 压缩与 base64 ----------------------- */
-
-async function gzipCompress(text: string): Promise<Uint8Array> {
-  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
-  const buf = await new Response(stream).arrayBuffer();
-  return new Uint8Array(buf);
-}
-
-async function gunzipToText(bytes: Uint8Array): Promise<string> {
-  const stream = new Blob([bytes.buffer as ArrayBuffer])
-    .stream()
-    .pipeThrough(new DecompressionStream('gzip'));
-  return new Response(stream).text();
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let bin = '';
-  const step = 0x8000;
-  for (let i = 0; i < bytes.length; i += step) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + step));
-  }
-  return btoa(bin);
-}
-
-function base64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-/** 把字符串切成固定长度的分片（用于 base64 载荷） */
-function chunkString(text: string, size: number): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < text.length; i += size) out.push(text.slice(i, i + size));
-  return out;
-}
-
-/** 同步瘦身：favicon 由读取端推导，不占同步配额 */
-function slimBookmarks(bookmarks: Bookmark[]): Bookmark[] {
-  return bookmarks.map((b) => ({ ...b, favicon: '' }));
-}
-
 export const DEFAULT_SETTINGS: Settings = {
+  compact: false,
+  followMode: 'jump',
+  rememberSidebar: true,
   theme: 'system',
   view: 'list',
   sort: 'manual',
@@ -133,6 +92,9 @@ export function normalizeSettings(raw: Partial<Settings> | undefined): Settings 
   return {
     ...d,
     ...src,
+    followMode: src.followMode === 'off' || src.followMode === 'highlight' ? src.followMode : 'jump',
+    compact: src.compact === true,
+    rememberSidebar: src.rememberSidebar !== false,
     browserSync: {
       ...d.browserSync,
       ...(src.browserSync ?? {}),
@@ -150,224 +112,6 @@ export function normalizeSettings(raw: Partial<Settings> | undefined): Settings 
 
 export function defaultState(): AppState {
   return { bookmarks: [], groups: [], settings: normalizeSettings(undefined) };
-}
-
-/* ------------------- 分层存储：冷数据下沉 chrome.storage.local ------------------- */
-/**
- * chrome.storage.sync 只有 100KB，而 local 约 10MB。把「已归档」书签移出 sync、
- * 存到 local，可突破容量天花板；归档书签仍保留在 state 里供浏览，只是不占同步配额。
- */
-const ARCHIVE_KEY = `${PREFIX}archive`;
-
-/** 读取本地归档书签 */
-export async function loadArchivedBookmarks(): Promise<Bookmark[]> {
-  try {
-    const obj = await chrome.storage.local.get(ARCHIVE_KEY);
-    const list = obj[ARCHIVE_KEY] as Bookmark[] | undefined;
-    return Array.isArray(list) ? list : [];
-  } catch {
-    return [];
-  }
-}
-
-/** 写入本地归档书签（全量覆盖） */
-export async function saveArchivedBookmarks(bookmarks: Bookmark[]): Promise<void> {
-  await chrome.storage.local.set({ [ARCHIVE_KEY]: bookmarks });
-}
-
-const encoder = new TextEncoder();
-const byteLen = (value: string) => encoder.encode(value).length;
-
-/** v3 载荷：书签分组与分组（文件夹）数据的 base64 分片 */
-interface V3Payload {
-  bmChunks: string[];
-  grpChunks: string[];
-}
-
-/**
- * 构建 v3 载荷：书签按 order 稳定排序、切组、逐组 gzip。
- * 新书签 order 最大、排在末尾 → 通常只影响最后一个分组，利于增量写入。
- */
-async function buildV3Payload(state: AppState): Promise<V3Payload> {
-  // 归档书签也写入 sync：local 不跨设备，若归档只存 local，其它设备会看不到这些书签，
-  // 且对方一旦写入就会把「不含归档」的快照固化，造成永久丢失。跨设备一致性优先于省配额。
-  const slim = slimBookmarks(state.bookmarks)
-    .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
-
-  // 按原始字节累积分组
-  const groups: Bookmark[][] = [];
-  let current: Bookmark[] = [];
-  for (const bm of slim) {
-    current.push(bm);
-    if (byteLen(JSON.stringify(current)) >= GROUP_RAW_LIMIT) {
-      groups.push(current);
-      current = [];
-    }
-  }
-  if (current.length) groups.push(current);
-
-  // 逐组压缩；单组 base64 超限时对半拆分重试（极长单条书签则退化为字符串切块）
-  const bmChunks: string[] = [];
-  const packList = async (list: Bookmark[]): Promise<void> => {
-    const b64 = bytesToBase64(await gzipCompress(JSON.stringify(list)));
-    if (b64.length <= CHUNK_LIMIT) {
-      bmChunks.push(b64);
-      return;
-    }
-    if (list.length <= 1) {
-      bmChunks.push(...chunkString(b64, CHUNK_LIMIT));
-      return;
-    }
-    const mid = Math.ceil(list.length / 2);
-    await packList(list.slice(0, mid));
-    await packList(list.slice(mid));
-  };
-  for (const g of groups) await packList(g);
-
-  // 分组（文件夹）数量少：整体压缩，超限才切块
-  const grpB64 = bytesToBase64(await gzipCompress(JSON.stringify(state.groups)));
-  const grpChunks = grpB64.length <= CHUNK_LIMIT ? [grpB64] : chunkString(grpB64, CHUNK_LIMIT);
-
-  return { bmChunks, grpChunks };
-}
-
-/**
- * 合并云端书签与本机归档副本：
- * - 云端（sync）现在包含全部书签（含归档），是跨设备权威源；
- * - 本机归档副本仅用于两点：① 补回 sync 瘦身后丢失的 favicon；
- *   ② 兜底云端分片异常时缺失的归档项（本地仍有一份，不至于彻底丢失）。
- */
-function mergeWithLocalArchive(syncBookmarks: Bookmark[], localArchived: Bookmark[]): Bookmark[] {
-  if (!localArchived.length) return syncBookmarks;
-  const localById = new Map(localArchived.map((b) => [b.id, b]));
-  const syncIds = new Set(syncBookmarks.map((b) => b.id));
-  const merged = syncBookmarks.map((b) => {
-    const local = localById.get(b.id);
-    if (!b.favicon && local?.favicon) return { ...b, favicon: local.favicon };
-    return b;
-  });
-  for (const b of localArchived) {
-    if (!syncIds.has(b.id)) merged.push(b);
-  }
-  return merged;
-}
-
-/** 从 storage 读取完整应用状态（兼容 v1 明文分片 / v2 整体压缩 / v3 分组压缩） */
-export async function loadState(): Promise<AppState> {
-  const metaObj = await chrome.storage.sync.get(META_KEY);
-  const meta = metaObj[META_KEY] as Meta | undefined;
-  if (!meta) {
-    // 首次安装：写入默认设置，建立 meta
-    const settings = { ...DEFAULT_SETTINGS };
-    const newMeta: Meta = {
-      version: 3,
-      format: 3,
-      bmGroups: 0,
-      grpChunks: 0,
-      updatedAt: Date.now(),
-      deviceId: crypto.randomUUID(),
-      themeMigrated: true,
-    };
-    await chrome.storage.sync.set({
-      [META_KEY]: newMeta,
-      [SETTINGS_KEY]: settings,
-    });
-    return { bookmarks: [], groups: [], settings };
-  }
-
-  const settingsData = await chrome.storage.sync.get(SETTINGS_KEY);
-  const settings = normalizeSettings(settingsData[SETTINGS_KEY] as Partial<Settings> | undefined);
-
-  // 一次性迁移：老版本默认固定浅色，升级后默认跟随浏览器。
-  // 标记存云端 meta，保证多设备一致；之后用户显式选择的浅色/深色都会被尊重。
-  // 兼容旧版 localStorage 标记：把它视作已迁移，避免二次覆盖。
-  const legacyMigrated = (() => {
-    try { return localStorage.getItem('mn:themeFollowMigrated') === '1'; } catch { return false; }
-  })();
-  if (!meta.themeMigrated && !legacyMigrated) {
-    if (settings.theme === 'light') {
-      settings.theme = 'system';
-      await chrome.storage.sync.set({ [SETTINGS_KEY]: settings });
-    }
-    // 写回迁移标记（不更新 updatedAt，避免把自己识别成远端更新）
-    await chrome.storage.sync.set({
-      [META_KEY]: { ...meta, themeMigrated: true },
-    });
-    meta.themeMigrated = true;
-  }
-
-  // 本地归档书签（分层存储）与 sync 数据合并，对用户呈现为完整列表
-  const archived = await loadArchivedBookmarks();
-
-  if (meta.format === 3) {
-    // v3：书签分组各自独立 gzip，分组（文件夹）为单流切块
-    const bgKeys = Array.from({ length: meta.bmGroups ?? 0 }, (_, i) => `${BG_PREFIX}${i}`);
-    const grpKeys = Array.from({ length: meta.grpChunks ?? 0 }, (_, i) => `${GRP_PREFIX}${i}`);
-    const [bgData, grpData] = await Promise.all([
-      bgKeys.length ? chrome.storage.sync.get(bgKeys) : Promise.resolve<Record<string, unknown>>({}),
-      grpKeys.length ? chrome.storage.sync.get(grpKeys) : Promise.resolve<Record<string, unknown>>({}),
-    ]);
-    let bookmarks: Bookmark[] = [];
-    let groups: Group[] = [];
-    try {
-      for (const key of bgKeys) {
-        const b64 = bgData[key] as string | undefined;
-        if (!b64) continue;
-        const items = JSON.parse(await gunzipToText(base64ToBytes(b64))) as Bookmark[];
-        bookmarks.push(...items);
-      }
-      const grpB64 = grpKeys.map((k) => (grpData[k] as string | undefined) ?? '').join('');
-      if (grpB64) {
-        groups = JSON.parse(await gunzipToText(base64ToBytes(grpB64))) as Group[];
-      }
-    } catch (err) {
-      console.error('decompress sync data failed', err);
-    }
-    return { bookmarks: mergeWithLocalArchive(bookmarks, archived), groups: normalizeGroups(groups), settings };
-  }
-
-  if (meta.format === 2) {
-    // v2：整体压缩分片
-    const dataKeys = Array.from({ length: meta.dataChunks ?? 0 }, (_, i) => `${DATA_PREFIX}${i}`);
-    const dataObj = dataKeys.length
-      ? await chrome.storage.sync.get(dataKeys)
-      : {} as Record<string, unknown>;
-    const b64 = dataKeys.map((k) => (dataObj[k] as string | undefined) ?? '').join('');
-    let bookmarks: Bookmark[] = [];
-    let groups: Group[] = [];
-    if (b64) {
-      try {
-        const json = await gunzipToText(base64ToBytes(b64));
-        const parsed = JSON.parse(json) as { bookmarks?: Bookmark[]; groups?: Group[] };
-        bookmarks = parsed.bookmarks ?? [];
-        groups = parsed.groups ?? [];
-      } catch (err) {
-        console.error('decompress sync data failed', err);
-      }
-    }
-    return { bookmarks: mergeWithLocalArchive(bookmarks, archived), groups: normalizeGroups(groups), settings };
-  }
-
-  // v1：明文分片（老版本数据）
-  const bmKeys = Array.from({ length: meta.bmChunks ?? 0 }, (_, i) => `${BM_PREFIX}${i}`);
-  const grKeys = Array.from({ length: meta.grChunks ?? 0 }, (_, i) => `${GR_PREFIX}${i}`);
-  const [bmData, grData] = await Promise.all([
-    bmKeys.length
-      ? chrome.storage.sync.get(bmKeys)
-      : Promise.resolve<Record<string, unknown>>({}),
-    grKeys.length
-      ? chrome.storage.sync.get(grKeys)
-      : Promise.resolve<Record<string, unknown>>({}),
-  ]);
-
-  const bookmarks: Bookmark[] = bmKeys.flatMap(
-    (key) => (bmData[key] as Bookmark[] | undefined) ?? [],
-  );
-  const rawGroups: Group[] = grKeys.flatMap(
-    (key) => (grData[key] as Group[] | undefined) ?? [],
-  );
-
-  return { bookmarks: mergeWithLocalArchive(bookmarks, archived), groups: normalizeGroups(rawGroups), settings };
 }
 
 /**
@@ -400,146 +144,7 @@ export async function estimateBytes(state: AppState): Promise<number> {
   const dataBytes =
     bmChunks.reduce((s, c) => s + c.length, 0) +
     grpChunks.reduce((s, c) => s + c.length, 0);
-  return dataBytes + (bmChunks.length + grpChunks.length) * 10 + 150; // key 名与 meta/settings 开销
-}
-
-/**
- * 将完整应用状态写回 storage.sync（v3：分组压缩 + 增量写入）。
- * 与云端现有分片逐 key 比对，只写变化的分片；写后清理旧格式与多余分片。
- */
-/** 保存过程被外部更新作废时抛出，调用方据此静默丢弃在途写入 */
-export class SyncAbortedError extends Error {
-  constructor() {
-    super('sync aborted by remote update');
-    this.name = 'SyncAbortedError';
-  }
-}
-
-export async function saveState(
-  state: AppState,
-  /** 每次真正写入前调用；返回 true 表示本次写入已被作废（远端数据到达） */
-  shouldAbort?: () => boolean,
-  /** 在提交 meta 之前调用，供调用方提前把时间戳标记为「自己的写入」，避免自触发的重载 */
-  onCommit?: (now: number) => void,
-): Promise<number> {
-  const guard = () => {
-    if (shouldAbort?.()) throw new SyncAbortedError();
-  };
-  const now = Date.now();
-  const settings: Settings = { ...state.settings, lastSyncedAt: now };
-
-  const metaObj = await chrome.storage.sync.get(META_KEY);
-  const oldMeta = metaObj[META_KEY] as Meta | undefined;
-
-  const { bmChunks, grpChunks } = await buildV3Payload(state);
-
-  const meta: Meta = {
-    version: 3,
-    format: 3,
-    bmGroups: bmChunks.length,
-    grpChunks: grpChunks.length,
-    updatedAt: now,
-    deviceId: oldMeta?.deviceId ?? crypto.randomUUID(),
-    themeMigrated: oldMeta?.themeMigrated ?? true,
-  };
-
-  /* ---- 增量写入：先取云端现有分片，只写变化的部分 ---- */
-  const prevIsV3 = oldMeta?.format === 3;
-  const existingKeys = [
-    ...Array.from({ length: prevIsV3 ? oldMeta?.bmGroups ?? 0 : 0 }, (_, i) => `${BG_PREFIX}${i}`),
-    ...Array.from({ length: prevIsV3 ? oldMeta?.grpChunks ?? 0 : 0 }, (_, i) => `${GRP_PREFIX}${i}`),
-  ];
-  const existing = existingKeys.length
-    ? await chrome.storage.sync.get(existingKeys)
-    : ({} as Record<string, unknown>);
-
-  const payload: Record<string, unknown> = {
-    [SETTINGS_KEY]: settings,
-    [META_KEY]: meta,
-  };
-  bmChunks.forEach((c, i) => {
-    const key = `${BG_PREFIX}${i}`;
-    if (existing[key] !== c) payload[key] = c;
-  });
-  grpChunks.forEach((c, i) => {
-    const key = `${GRP_PREFIX}${i}`;
-    if (existing[key] !== c) payload[key] = c;
-  });
-
-  /* ---- 分片收集（先算出待清理的旧 key，但删除要放到写入成功之后） ----
-   * 旧格式（v1/v2）分片可能已占满配额，而 chrome.storage.sync.set 是按本次写入
-   * 的键值总大小限额的：先写新分片再删旧分片，可能因配额被整体拒绝。
-   * 因此采取「两阶段写入」：
-   *   1) 先把 meta/settings 之外的分片写入（meta 仍指向旧格式，万一失败旧数据完好）；
-   *      若因配额被拒，再删旧分片腾空间后重试一次。
-   *   2) 分片就位后再写 meta/settings —— 这一步是「提交点」，之后读到的就是新数据。
-   *   3) 最后才删旧分片：即使删除失败，也只是残留冗余 key，不影响数据完整性。
-   * 相比旧版「先删后写」，彻底避免了「删成功但写失败 → 空库」。 */
-  const staleKeys: string[] = [];
-  for (let i = bmChunks.length; i < (prevIsV3 ? oldMeta?.bmGroups ?? 0 : 0); i += 1) {
-    staleKeys.push(`${BG_PREFIX}${i}`);
-  }
-  for (let i = grpChunks.length; i < (prevIsV3 ? oldMeta?.grpChunks ?? 0 : 0); i += 1) {
-    staleKeys.push(`${GRP_PREFIX}${i}`);
-  }
-  if (oldMeta && (oldMeta.format ?? 1) < 3) {
-    // v2 整体压缩分片
-    for (let i = 0; i < (oldMeta.dataChunks ?? 0); i += 1) staleKeys.push(`${DATA_PREFIX}${i}`);
-    // v1 明文分片
-    for (let i = 0; i < (oldMeta.bmChunks ?? 0); i += 1) staleKeys.push(`${BM_PREFIX}${i}`);
-    for (let i = 0; i < (oldMeta.grChunks ?? 0); i += 1) staleKeys.push(`${GR_PREFIX}${i}`);
-  }
-
-  // 阶段 1：只写分片（不含 meta/settings）。meta 未变 → 失败时旧数据仍完整可读。
-  const chunkPayload: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(payload)) {
-    if (key !== META_KEY && key !== SETTINGS_KEY) chunkPayload[key] = value;
-  }
-  if (Object.keys(chunkPayload).length) {
-    try {
-      guard();
-      await chrome.storage.sync.set(chunkPayload);
-    } catch (err) {
-      if (err instanceof SyncAbortedError) throw err;
-      // 仅当确实是配额问题、且存在旧格式分片可清理时，删旧腾空间后重试一次。
-      // 其它错误（网络/频率）不能删旧，否则会把用户数据置于无备份状态。
-      if (!staleKeys.length || !/quota/i.test(String(err))) throw err;
-      guard();
-      await chrome.storage.sync.remove(staleKeys);
-      guard();
-      await chrome.storage.sync.set(chunkPayload);
-    }
-  }
-
-  // 阶段 2：提交点——meta 指向新分片，读取端从这一刻起看到新数据。
-  guard();
-  // 先通知调用方这是「自己的写入」，避免紧随其后的 onChanged 被误判成远端更新
-  onCommit?.(now);
-  await chrome.storage.sync.set({
-    [SETTINGS_KEY]: settings,
-    [META_KEY]: meta,
-  });
-
-  // 阶段 3：提交成功后清理旧/冗余分片。失败只留下冗余 key，不影响可读性。
-  if (staleKeys.length) {
-    try {
-      guard();
-      await chrome.storage.sync.remove(staleKeys);
-    } catch (err) {
-      if (err instanceof SyncAbortedError) throw err;
-      console.warn('清理旧分片失败（数据已提交，可忽略）', err);
-    }
-  }
-
-  // 阶段 4：归档书签写入 local（不占 sync 配额）。失败不影响 sync 数据完整性。
-  guard();
-  try {
-    await saveArchivedBookmarks(state.bookmarks.filter((b) => b.archived));
-  } catch (err) {
-    console.warn('写入本地归档失败', err);
-  }
-
-  return now;
+  return dataBytes + (bmChunks.length + grpChunks.length) * 10 + byteLen(JSON.stringify(state.settings)) + 280;
 }
 
 /** 查询当前同步存储占用字节数（用于配额提示） */
@@ -580,27 +185,148 @@ export async function getDiagnostic(): Promise<SyncDiagnostic> {
   };
 }
 
-/**
- * 监听其他设备/标签页带来的数据变化。
- * 只在 meta 的「提交点」写入时通知，并把云端 updatedAt 交给调用方判定新旧——
- * 分片写入、旧分片清理都不带 meta，不会触发误重载；自己刚写入的数据也能被准确识别。
- * 右键收藏队列（pending-add）变化单独通知，交给前端走正规 addBookmark 落盘。
- */
-export function onExternalChange(callback: (remoteUpdatedAt: number, pendingAdd: boolean) => void): () => void {
-  const handler = (
-    changes: { [key: string]: chrome.storage.StorageChange },
-    areaName: string,
-  ) => {
-    if (areaName !== 'sync') return;
-    const pendingAdd = Boolean(changes[PENDING_ADD_KEY]?.newValue);
-    const metaChange = changes[META_KEY];
-    if (!metaChange?.newValue && !pendingAdd) return;
-    const meta = metaChange?.newValue as Meta | undefined;
-    callback(meta?.updatedAt ?? 0, pendingAdd);
-  };
-  chrome.storage.onChanged.addListener(handler);
-  return () => chrome.storage.onChanged.removeListener(handler);
-}
-
 /** 右键菜单收藏队列项（由 service worker 直接写入 PENDING_ADD_KEY，前端消费） */
 export interface PendingAdd { url: string; title: string; favicon?: string; createdAt: number }
+
+const chunkKey = /^mn:(?:bg|grp|bm|gr|data):\d+$/;
+export function isLibraryKey(key: string) {
+  return key === META_KEY || key === SETTINGS_KEY || chunkKey.test(key);
+}
+
+type Records = Record<string, unknown>;
+export class DamagedData extends Error {
+  constructor(readonly revision: string) { super('同步数据不完整或校验失败'); }
+}
+export class VersionChanged extends Error {}
+
+function requireData(valid: unknown): asserts valid {
+  if (!valid) throw new Error('数据格式不正确');
+}
+
+export function validateState(data: AppState): AppState {
+  const { bookmarks, groups, settings } = data;
+  requireData(Array.isArray(bookmarks) && Array.isArray(groups));
+  requireData(settings && typeof settings === 'object' && !Array.isArray(settings));
+  requireData(settings.pinHash == null || typeof settings.pinHash === 'string');
+  for (const list of [groups, bookmarks]) {
+    requireData(list.every(item => typeof item?.id === 'string' && item.id));
+    requireData(new Set(list.map(item => item.id)).size === list.length);
+  }
+  requireData(groups.every(g => typeof g.name === 'string' && (g.parentId == null || typeof g.parentId === 'string')));
+  requireData(bookmarks.every(b => typeof b.title === 'string' && typeof b.url === 'string' && b.url
+    && (b.description == null || typeof b.description === 'string')
+    && (b.favicon == null || typeof b.favicon === 'string')
+    && (b.groupId == null || typeof b.groupId === 'string')
+    && Array.isArray(b.tags) && b.tags.every(t => typeof t === 'string')));
+  const normalized = normalizeSettings(settings);
+  requireData(Array.isArray(normalized.healthMonitor.deadIds) && normalized.healthMonitor.deadIds.every(id => typeof id === 'string'));
+  requireData(normalized.searchHistory.every(h => typeof h?.query === 'string'));
+  requireData(Object.values(normalized.shortcuts).every(value => typeof value === 'string'));
+  requireData(normalized.smartFolders.every(f => typeof f?.query === 'string'));
+  requireData(normalized.autoTagRules.every(r => typeof r?.pattern === 'string' && Array.isArray(r.tags)));
+  const compatible = bookmarks.map(b => ({
+    ...b, description: b.description ?? '', favicon: b.favicon ?? '',
+    visitedAt: b.visitedAt ?? 0, visits: b.visits ?? 0, pinned: b.pinned ?? false,
+    updatedAt: b.updatedAt ?? b.createdAt ?? 0, order: b.order ?? b.createdAt ?? 0,
+  }));
+  return { bookmarks: compatible, groups: normalizeGroups(groups), settings: normalized };
+}
+
+async function readRecords() {
+  const raw = await chrome.storage.sync.get(null);
+  const data: Records = Object.fromEntries(Object.entries(raw).filter(([key]) => isLibraryKey(key)));
+  return { data, revision: await digest(data) };
+}
+
+export interface CloudState {
+  state: AppState;
+  revision: string;
+  empty?: boolean;
+}
+
+/** 读取全程无写入。完整校验后才向调用方交付数据。 */
+export async function loadState(): Promise<CloudState> {
+  const { data, revision } = await readRecords();
+  if (!Object.keys(data).length) return { state: defaultState(), revision, empty: true };
+  const meta = data[META_KEY] as Meta;
+  const raw = data[SETTINGS_KEY] as Settings;
+  const parts = (prefix: string, count?: number) => {
+    requireData(count !== undefined && Number.isInteger(count) && count >= 0 && count <= 512);
+    return Array.from({ length: count }, (_, i) => {
+      const value = data[prefix + i];
+      requireData(typeof value === 'string' && value);
+      return value;
+    });
+  };
+  try {
+    requireData(meta && Number.isSafeInteger(meta.updatedAt));
+    requireData(!meta.version || meta.version === 1 || meta.version === 2 || meta.version === 3);
+    let bookmarks: Bookmark[], groups: Group[];
+    if (meta.format === 3) {
+      const bm = parts(BG_PREFIX, meta.bmGroups);
+      const gr = parts(GRP_PREFIX, meta.grpChunks);
+      if (meta.checksum !== undefined) {
+        requireData(meta.updatedAt === raw?.lastSyncedAt && meta.checksum === await digest([bm, gr, raw]));
+      }
+      bookmarks = await decodeChunks(bm, true);
+      groups = await decodeChunks(gr);
+    } else if (meta.format === 2) {
+      const payload = await decodeChunks(parts(DATA_PREFIX, meta.dataChunks));
+      ({ bookmarks, groups } = payload);
+    } else {
+      requireData((meta.format ?? 1) === 1);
+      const legacy = <T>(prefix: string, count?: number): T[] => {
+        requireData(count !== undefined && Number.isInteger(count) && count >= 0 && count <= 512);
+        return Array.from({ length: count }, (_, i) => {
+          const items = data[prefix + i];
+          requireData(Array.isArray(items));
+          return items as T[];
+        }).flat();
+      };
+      bookmarks = legacy(BM_PREFIX, meta.bmChunks);
+      groups = legacy(GR_PREFIX, meta.grChunks);
+    }
+    const state = validateState({ bookmarks, groups, settings: raw });
+    if (!meta.themeMigrated && state.settings.theme === 'light' && globalThis.localStorage?.getItem('mn:themeFollowMigrated') !== '1') {
+      state.settings.theme = 'system';
+    }
+    state.settings.lastSyncedAt = meta.updatedAt;
+    return { state, revision };
+  } catch {
+    throw new DamagedData(revision);
+  }
+}
+
+/** 同一扩展各窗口由同步调度器串行写入。比对完整基线，避免覆盖已到达的新版本。 */
+export async function saveState(input: AppState, expected: string): Promise<CloudState> {
+  const state = validateState(input);
+  const { bmChunks, grpChunks } = await buildV3Payload(state);
+  const { data, revision } = await readRecords();
+  if (revision !== expected) throw new VersionChanged();
+  const old = data[META_KEY] as Meta | undefined;
+  const now = Math.max(Date.now(), (Number.isSafeInteger(old?.updatedAt) ? old!.updatedAt : 0) + 1);
+  const settings = { ...state.settings, lastSyncedAt: now };
+  const meta: Meta = {
+    version: 3, format: 3, updatedAt: now, themeMigrated: true,
+    deviceId: old?.deviceId || crypto.randomUUID(),
+    bmGroups: bmChunks.length, grpChunks: grpChunks.length,
+    checksum: await digest([bmChunks, grpChunks, settings]),
+  };
+  const next: Records = { [SETTINGS_KEY]: settings, [META_KEY]: meta };
+  bmChunks.forEach((part, i) => { next[BG_PREFIX + i] = part; });
+  grpChunks.forEach((part, i) => { next[GRP_PREFIX + i] = part; });
+  const changes = Object.fromEntries(Object.entries(next).filter(([key, value]) => data[key] !== value));
+  const stale = Object.keys(data).filter(key => chunkKey.test(key) && !(key in next));
+  await chrome.storage.sync.set(changes);
+  const committed = await readRecords();
+  if (committed.revision !== await digest({ ...data, ...changes })) throw new VersionChanged();
+  if (stale.length) {
+    try {
+      await chrome.storage.sync.remove(stale);
+    } catch {
+      // 提交已经完成。旧片留待下次成功保存后清理。
+      return { state: { ...state, settings }, revision: committed.revision };
+    }
+  }
+  return { state: { ...state, settings }, revision: await digest(next) };
+}

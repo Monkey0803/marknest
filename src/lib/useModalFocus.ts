@@ -67,7 +67,7 @@ export function useModalFocus(
       const items = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE))
         // 排除隐藏元素（hover 才显示的操作栏、visibility:hidden / display:none）
         .filter((el) => {
-          if (el === document.activeElement) return true;
+          if (el.tabIndex < 0) return false;
           if (el.getClientRects().length === 0) return false;
           const style = getComputedStyle(el);
           return style.visibility !== 'hidden' && style.display !== 'none';
@@ -99,7 +99,10 @@ export function useModalFocus(
       if (i >= 0) modalStack.splice(i, 1);
       const prev = returnFocus.current;
       if (prev && document.contains(prev)) {
-        requestAnimationFrame(() => prev.focus());
+        requestAnimationFrame(() => {
+          const top = modalStack[modalStack.length - 1];
+          if (!top || top.contains(prev)) prev.focus();
+        });
       }
     };
   }, [active, containerRef]);

@@ -52,19 +52,21 @@ const MAX_EVENTS = 500;
 
 async function pushBmEvent(evt) {
   try {
-    const obj = await chrome.storage.local.get(BM_EVENTS_KEY);
-    const list = Array.isArray(obj[BM_EVENTS_KEY]) ? obj[BM_EVENTS_KEY] : [];
-    // 同节点的「同类」事件按字段合并：既抑制队列膨胀，又保证 created 基础事件
-    // 不会被随后的 changed/moved 挤掉。旧实现判断的是入站 evt.type，来一个 changed
-    // 就把已入队的 created 一并删除，前端按 browserId 找不到书签 → 新增后改名/移动即丢失。
-    let merged = false;
-    const next = list.map((e) => {
-      if (e.nodeId !== evt.nodeId || e.type !== evt.type) return e;
-      merged = true;
-      return { ...e, ...evt };
+    await navigator.locks.request('mn:sync', async () => {
+      const obj = await chrome.storage.local.get(BM_EVENTS_KEY);
+      const list = Array.isArray(obj[BM_EVENTS_KEY]) ? obj[BM_EVENTS_KEY] : [];
+      // 同节点的「同类」事件按字段合并：既抑制队列膨胀，又保证 created 基础事件
+      // 不会被随后的 changed/moved 挤掉。旧实现判断的是入站 evt.type，来一个 changed
+      // 就把已入队的 created 一并删除，前端按 browserId 找不到书签 → 新增后改名/移动即丢失。
+      let merged = false;
+      const next = list.map((e) => {
+        if (e.nodeId !== evt.nodeId || e.type !== evt.type) return e;
+        merged = true;
+        return { ...e, ...evt };
+      });
+      if (!merged) next.push(evt);
+      await chrome.storage.local.set({ [BM_EVENTS_KEY]: next.slice(-MAX_EVENTS) });
     });
-    if (!merged) next.push(evt);
-    await chrome.storage.local.set({ [BM_EVENTS_KEY]: next.slice(-MAX_EVENTS) });
   } catch (err) {
     console.warn('enqueue browser bookmark event failed', err);
   }
@@ -79,7 +81,7 @@ if (chrome.bookmarks && chrome.bookmarks.onCreated) {
   });
   chrome.bookmarks.onChanged.addListener((id, changeInfo) => {
     void pushBmEvent({
-      type: 'changed', nodeId: id, title: changeInfo.title, url: changeInfo.url, at: Date.now(),
+      type: 'changed', nodeId: id, ...changeInfo, at: Date.now(),
     });
   });
   chrome.bookmarks.onMoved.addListener((id, moveInfo) => {
@@ -87,12 +89,12 @@ if (chrome.bookmarks && chrome.bookmarks.onCreated) {
   });
   chrome.bookmarks.onRemoved.addListener((id, removeInfo) => {
     // 文件夹被删时 Chrome 只发一次事件（后代不再单独发）。removeInfo.node.children
-    // 携带删除瞬间的子树快照，递归收集所有后代书签 id 一并交给前端处理，
+    // 携带删除瞬间的子树快照，递归收集所有后代节点 id 一并交给前端处理，
     // 否则整文件夹删除后其子书签会残留在 Marknest 里、也不进回收站。
     const descendantIds = [];
     const walk = (nodes) => {
       for (const n of nodes || []) {
-        if (n.url) descendantIds.push(n.id);
+        descendantIds.push(n.id); // 子文件夹映射也要清理
         if (n.children) walk(n.children);
       }
     };
@@ -149,19 +151,20 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   // 早期版本曾在这里直接拼 v1 明文分片（mn:bm:N），但前端早已升级到 v3 压缩分片，
   // 导致右键收藏的书签前端根本读不到、且无去重——这里改为纯入队，格式只由前端一处维护。
   try {
-    const key = 'mn:pending-add';
-    const obj = await chrome.storage.sync.get(key);
-    const list = obj[key] || [];
-    const norm = (u) => u.replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase();
-    // 队列内去重：同一页面反复右键只保留一条
-    if (list.some((item) => norm(item.url) === norm(url))) return;
-    list.push({
-      url,
-      title,
-      favicon: info.menuItemId === MENU_SAVE_LINK ? '' : (tab?.favIconUrl || ''),
-      createdAt: Date.now(),
+    await navigator.locks.request('mn:sync', async () => {
+      const key = 'mn:pending-add';
+      const obj = await chrome.storage.sync.get(key);
+      const list = obj[key] || [];
+      // 队列内去重：同一页面反复右键只保留一条
+      if (list.some((item) => item.url === url)) return;
+      list.push({
+        url,
+        title,
+        favicon: info.menuItemId === MENU_SAVE_LINK ? '' : (tab?.favIconUrl || ''),
+        createdAt: Date.now(),
+      });
+      await chrome.storage.sync.set({ [key]: list.slice(-50) });
     });
-    await chrome.storage.sync.set({ [key]: list.slice(-50) });
   } catch (err) {
     console.error('Marknest save failed', err);
   }

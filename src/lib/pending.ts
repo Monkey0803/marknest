@@ -1,0 +1,35 @@
+import type { AppState, Bookmark } from '../types';
+import { makeBookmark } from './bookmark';
+import { BROWSER_EVENTS_KEY, mergeBrowserEvents, type BrowserBmEvent } from './browserSync';
+import { PENDING_ADD_KEY, type PendingAdd } from './storage';
+
+/** 调用方与后台入队共用写锁。提交后才确认，重放时以网址和浏览器节点 ID 去重。 */
+export async function consumeQueues(state: AppState, persist: (next: AppState) => Promise<void>) {
+  const pending: PendingAdd[] = (await chrome.storage.sync.get(PENDING_ADD_KEY))[PENDING_ADD_KEY] ?? [];
+  const events: BrowserBmEvent[] = (await chrome.storage.local.get(BROWSER_EVENTS_KEY))[BROWSER_EVENTS_KEY] ?? [];
+  if (!pending.length && !events.length) return;
+  let next = state;
+  if (events.length && state.settings.browserSync.enabled) {
+    next = mergeBrowserEvents(state, events).state;
+  }
+  const known = new Set(next.bookmarks.filter(b => !b.deletedAt).map(b => b.url));
+  const additions: Bookmark[] = [];
+  for (const item of pending) {
+    if (!/^https?:\/\//i.test(item.url)) continue;
+    const bm = makeBookmark(item, next.settings, item.createdAt || Date.now());
+    if (known.has(bm.url)) continue;
+    known.add(bm.url);
+    additions.push(bm);
+  }
+  if (additions.length) next = { ...next, bookmarks: [...additions, ...next.bookmarks] };
+  if (next !== state) await persist(next);
+  // 同一浏览器内的入队已由写锁串行化。其他设备仍可能在此期间追加记录。
+  if (pending.length) {
+    const current: PendingAdd[] = (await chrome.storage.sync.get(PENDING_ADD_KEY))[PENDING_ADD_KEY] ?? [];
+    const remaining = current.filter(item => !pending.some(done =>
+      done.createdAt === item.createdAt && done.url === item.url));
+    if (remaining.length) await chrome.storage.sync.set({ [PENDING_ADD_KEY]: remaining });
+    else await chrome.storage.sync.remove(PENDING_ADD_KEY);
+  }
+  if (events.length) await chrome.storage.local.remove(BROWSER_EVENTS_KEY);
+}

@@ -2,10 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { AppState, Bookmark } from '../types';
 import { exportToHtml, getHost, relativeTime } from '../lib/utils';
 import { downloadFile } from '../lib/utils';
-import { getDiagnostic, type SyncDiagnostic } from '../lib/storage';
+import BackupPanel, { exportBackup, type Recovery } from './BackupPanel';
+import { usePinGate } from './PinDialog';
+import { validateState, getDiagnostic, type SyncDiagnostic } from '../lib/storage';
 import { useModalFocus } from '../lib/useModalFocus';
-import { checkLinks, healthStats, type LinkCheckResult } from '../lib/health';
-import { IconClose, IconDownload, IconUpload, IconSparkle, IconTrash, IconCloudCheck, IconCheck, IconFolderPlus, IconMerge } from './Icons';
+import HealthPanel from './HealthPanel';
+import type { LinkCheckResult } from '../lib/health';
+import { IconClose, IconDownload, IconUpload, IconSparkle, IconCloudCheck, IconFolderPlus, IconMerge } from './Icons';
 
 /** 预设分组模板：一键套用常用分组结构（已存在的同名分组会跳过） */
 const TEMPLATES: { id: string; name: string; groups: string[] }[] = [
@@ -22,12 +25,13 @@ function readLastExportAt(): number {
 }
 
 interface Props {
+  recovery: Recovery;
   open: boolean;
   state: AppState;
   /** 面向用户的可见书签（已排除回收站软删项与未解锁私密分组），用于检测/健康统计/导出 */
   visibleBookmarks: Bookmark[];
   /** 重复书签的冗余条数 */
-  duplicates: string[];
+  duplicateCount: number;
   /** 重复组数 */
   duplicateGroupCount: number;
   onClose: () => void;
@@ -43,27 +47,21 @@ interface Props {
   /** 打开后自动滚动到「书签健康」区并触发一次检测（死链角标/巡检提醒入口） */
   focusHealth?: boolean;
   /** 检测结果回写全局 deadIds，供顶栏角标统一消费 */
-  onHealthResult?: (deadIds: string[]) => void;
+  onHealthResult: (results: LinkCheckResult[]) => void;
 }
 
 export default function DataDialog({
-  open, state, visibleBookmarks, duplicates, duplicateGroupCount, onClose, onImportJson, onImportHtml,
+  recovery, open, state, visibleBookmarks, duplicateCount, duplicateGroupCount, onClose, onImportJson, onImportHtml,
   onOpenDedupe, onImportBrowser, onDeleteBookmarks, onApplyTemplate,
   focusHealth, onHealthResult,
 }: Props) {
+  const { authorize, dialog } = usePinGate();
   const [message, setMessage] = useState('');
   const [permIssue, setPermIssue] = useState<'permission' | 'unknown' | null>(null);
   const [diag, setDiag] = useState<SyncDiagnostic | null>(null);
   const jsonRef = useRef<HTMLInputElement>(null);
   const htmlRef = useRef<HTMLInputElement>(null);
-  /* 健康检查状态 */
-  const [checking, setChecking] = useState<{ done: number; total: number } | null>(null);
-  const [deadLinks, setDeadLinks] = useState<LinkCheckResult[]>([]);
-  const [healthNote, setHealthNote] = useState('');
   const modalRef = useRef<HTMLDivElement>(null);
-  const healthSectionRef = useRef<HTMLElement>(null);
-  const autoCheckedRef = useRef(false);
-  const doHealthCheckRef = useRef<() => void>(() => {});
   useModalFocus(open, modalRef, onClose);
 
   useEffect(() => {
@@ -75,29 +73,17 @@ export default function DataDialog({
     return () => { alive = false; };
   }, [open]);
 
-  // 从死链角标/巡检提醒进入时，滚动到健康区并自动跑一次检测（每次打开只触发一次）
-  useEffect(() => {
-    if (!open || !focusHealth) return;
-    autoCheckedRef.current = false;
-    const raf = requestAnimationFrame(() => {
-      healthSectionRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-      if (!autoCheckedRef.current) {
-        autoCheckedRef.current = true;
-        doHealthCheckRef.current();
-      }
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [open, focusHealth]);
-
   if (!open) return null;
 
   const handleJson = async (file: File | undefined) => {
     if (!file) return;
     try {
       const data = JSON.parse(await file.text()) as AppState;
-      if (!Array.isArray(data.bookmarks)) throw new Error('格式不正确');
-      onImportJson(data);
-      setMessage(`已导入 ${data.bookmarks.length} 个书签（覆盖当前数据）`);
+      const checked = validateState(data);
+      authorize([state.settings.pinHash], () => {
+        onImportJson(checked);
+        setMessage(`已导入 ${data.bookmarks.length} 个书签（覆盖当前数据）`);
+      });
     } catch {
       setMessage('导入失败：JSON 文件格式不正确');
     }
@@ -134,8 +120,8 @@ export default function DataDialog({
   };
 
   const doExportJson = () => {
-    const stamp = new Date().toISOString().slice(0, 10);
-    downloadFile(JSON.stringify(state, null, 2), `marknest-${stamp}.json`, 'application/json');
+    exportBackup(state);
+    markExported();
     setMessage('已导出 JSON 备份');
   };
 
@@ -177,43 +163,6 @@ export default function DataDialog({
     }
   };
 
-  const doHealthCheck = async () => {
-    if (checking) return;
-    setDeadLinks([]);
-    setHealthNote('');
-    setChecking({ done: 0, total: 0 });
-    try {
-      // 与顶栏角标口径一致：排除回收站软删项，只检测在用的书签
-      const targets = visibleBookmarks;
-      const results = await checkLinks(targets, (done, total) => setChecking({ done, total }));
-      const dead = results.filter((r) => !r.ok);
-      setDeadLinks(dead);
-      // 回写全局 deadIds，顶栏角标与设置页检测共用同一份结果
-      onHealthResult?.(dead.map((r) => r.id));
-      setHealthNote(
-        dead.length
-          ? `${dead.length} 个链接无法连通（共检测 ${results.length} 个）`
-          : `全部 ${results.length} 个链接均可连通`,
-      );
-    } catch {
-      setHealthNote('检测中断，请稍后再试');
-    } finally {
-      setChecking(null);
-    }
-  };
-  doHealthCheckRef.current = doHealthCheck;
-
-  const removeDead = (ids: string[]) => {
-    onDeleteBookmarks(ids);
-    setDeadLinks((prev) => prev.filter((r) => !ids.includes(r.id)));
-    // 删除后同步清掉角标里对应的 id
-    onHealthResult?.((state.settings.healthMonitor.deadIds ?? []).filter((id) => !ids.includes(id)));
-    setHealthNote('');
-  };
-
-  const stats = healthStats(visibleBookmarks);
-  const deadTitle = (id: string) => visibleBookmarks.find((b) => b.id === id)?.title ?? '';
-
   /* 备份提醒：从未导出或超过 30 天未导出时提示 */
   const lastExportAt = readLastExportAt();
   const exportDays = lastExportAt ? Math.floor((Date.now() - lastExportAt) / 86400000) : -1;
@@ -227,6 +176,7 @@ export default function DataDialog({
   };
 
   return (
+    <>
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <div
         ref={modalRef}
@@ -245,6 +195,7 @@ export default function DataDialog({
         </div>
 
         <div className="modal__body">
+          <BackupPanel recovery={recovery} />
           {message && <div className="notice" role="status">{message}</div>}
 
           <section className="data-section">
@@ -259,7 +210,7 @@ export default function DataDialog({
                 </div>
                 <div className="diag-row">
                   <span className="diag-row__k">云端书签</span>
-                  <span className="diag-row__v">{state.bookmarks.length} 条 · {diag.bmChunks} 组 · {diag.format >= 3 ? '分组压缩 + 增量' : diag.format === 2 ? 'gzip 压缩' : 'v1 明文'}</span>
+                  <span className="diag-row__v">{visibleBookmarks.length} 条可见书签 · {diag.bmChunks} 组 · {diag.format >= 3 ? '分组压缩 + 增量' : diag.format === 2 ? 'gzip 压缩' : 'v1 明文'}</span>
                 </div>
                 <div className="diag-row">
                   <span className="diag-row__k">云端分组</span>
@@ -314,7 +265,7 @@ export default function DataDialog({
           <section className="data-section">
             <h3 className="data-section__title">备份与迁移</h3>
             <div className="data-grid">
-              <button className="data-action" onClick={() => { markExported(); doExportJson(); }}>
+              <button className="data-action" onClick={() => authorize([state.settings.pinHash], doExportJson)}>
                 <IconDownload size={18} />
                 <span>导出 JSON 备份</span>
                 <small>完整数据，可再次导入</small>
@@ -397,68 +348,16 @@ export default function DataDialog({
             <p className="hint">已存在的同名分组会自动跳过，不会重复创建。</p>
           </section>
 
-          <section className="data-section" ref={healthSectionRef}>
-            <h3 className="data-section__title">书签健康</h3>
-            <div className="health-stats">
-              <span className="health-chip">
-                <IconCheck size={12} /> 共 {stats.total} 条
-              </span>
-              <span className={`health-chip ${stats.noTags ? 'health-chip--muted' : ''}`}>
-                无标签 {stats.noTags} 条
-              </span>
-              <span className={`health-chip ${stats.noDesc ? 'health-chip--muted' : ''}`}>
-                无备注 {stats.noDesc} 条
-              </span>
-            </div>
-            <button
-              className="btn btn--ghost btn--block"
-              onClick={() => void doHealthCheck()}
-              disabled={!!checking}
-            >
-              <IconSparkle size={15} />
-              {checking ? `正在检测 ${checking.done}/${checking.total}…` : '检测死链'}
-            </button>
-            {healthNote && <p className="hint">{healthNote}</p>}
-            {deadLinks.length > 0 && (
-              <div className="health-box">
-                <p className="health-box__note">以下链接无法连通（受跨域限制，结果仅供参考，不能区分 404 与 200）：</p>
-                <ul className="health-list">
-                  {deadLinks.map((r) => (
-                    <li key={r.id} className="health-list__row">
-                      <span className="health-list__title" title={r.url}>
-                        {deadTitle(r.id) || getHost(r.url)}
-                      </span>
-                      <span className="health-list__host">{getHost(r.url)}</span>
-                      <span className="health-list__err">{r.error}</span>
-                      <button
-                        className="icon-btn icon-btn--sm icon-btn--danger"
-                        onClick={() => removeDead([r.id])}
-                        aria-label={`删除 ${deadTitle(r.id) || r.url}`}
-                        title="删除该书签"
-                      >
-                        <IconTrash size={13} />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-                <button
-                  className="btn btn--danger btn--sm"
-                  onClick={() => removeDead(deadLinks.map((r) => r.id))}
-                >
-                  <IconTrash size={14} /> 删除全部 {deadLinks.length} 条
-                </button>
-              </div>
-            )}
-            <p className="hint">「无标签 / 无备注」仅作提醒，可在对应书签的编辑里补全。</p>
-          </section>
+          <HealthPanel bookmarks={visibleBookmarks} focus={!!focusHealth}
+            onResult={onHealthResult} onRemove={onDeleteBookmarks} />
 
           <section className="data-section">
             <h3 className="data-section__title">智能去重</h3>
-            {duplicates.length === 0 ? (
+            {duplicateCount === 0 ? (
               <p className="hint"><IconSparkle size={13} /> 没有发现重复书签，很整洁。</p>
             ) : (
               <div className="dup-box">
-                <p>发现 {duplicateGroupCount} 组重复，共 {duplicates.length} 条冗余。可按网址指纹识别追踪参数、协议与尾斜杠差异，逐组选择保留项并合并标签与备注。</p>
+                <p>发现 {duplicateGroupCount} 组重复，共 {duplicateCount} 条冗余。可按网址指纹识别追踪参数、协议与尾斜杠差异，逐组选择保留项并合并标签与备注。</p>
                 <button className="btn btn--primary btn--sm" onClick={onOpenDedupe}>
                   <IconMerge size={14} /> 打开智能去重
                 </button>
@@ -468,5 +367,7 @@ export default function DataDialog({
         </div>
       </div>
     </div>
+    {dialog}
+    </>
   );
 }

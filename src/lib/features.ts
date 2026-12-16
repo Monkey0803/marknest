@@ -81,20 +81,37 @@ export function stripTrackingParams(input: string): string {
   }
 }
 
-/** URL 指纹：用于去重/匹配，忽略协议、www、尾斜杠、追踪参数与 hash（大小写归一） */
-export function urlFingerprint(input: string): string {
-  try {
-    const u = new URL(stripTrackingParams(input));
-    const host = u.hostname.replace(/^www\./, '').toLowerCase();
-    const path = u.pathname.replace(/\/+$/, '') || '/';
-    const query = [...u.searchParams.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([k, v]) => `${k.toLowerCase()}=${v}`)
-      .join('&');
-    return `${host}${path}${query ? `?${query}` : ''}`;
-  } catch {
-    return normalizeUrl(input).replace(/\/+$/, '').toLowerCase();
+/** 保留端口、参数大小写和编码边界；去重保留完整片段，页面定位只区分 hash 路由。 */
+export function urlFingerprint(input: string, pageOnly = false) {
+  const url = stripTrackingParams(input);
+  if (!URL.canParse(url)) return;
+  const page = new URL(url);
+  if (page.username || page.password) return;
+  page.searchParams.sort();
+  const hash = pageOnly && !/^#!?\//.test(page.hash) ? '' : page.hash;
+  return JSON.stringify([page.host.replace(/^www\./, ''), page.pathname.replace(/\/+$/, ''), page.search, hash]);
+}
+
+export function createPageLookup(visible: Bookmark[]) {
+  const exact = new Map<string, Bookmark>();
+  for (const item of visible) {
+    if (item.url && !exact.has(item.url)) exact.set(item.url, item);
   }
+  let normalized: Map<string, Bookmark> | undefined;
+  return (url: string) => {
+    if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) return;
+    const hit = exact.get(url);
+    if (hit) return hit;
+    if (!normalized) {
+      normalized = new Map();
+      for (const [value, item] of exact) {
+        const key = urlFingerprint(value, true);
+        if (key && !normalized.has(key)) normalized.set(key, item);
+      }
+    }
+    const key = urlFingerprint(url, true);
+    return key ? normalized.get(key) : undefined;
+  };
 }
 
 /* ------------------------------ 高级搜索 DSL ------------------------------ */
@@ -119,23 +136,39 @@ export interface ParsedQuery {
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+const searchTokens = (raw: string) => raw.match(/(?:[^\s"]+|"[^"]*")+/g) ?? [];
+
+export const searchFlags = {
+  pinned: '置顶', unread: '未读', untagged: '未打标签',
+};
+
+function flagOf(token: string) {
+  return (Object.keys(searchFlags) as (keyof typeof searchFlags)[])
+    .find(key => key === token.toLowerCase() || searchFlags[key] === token);
+}
+
+export function toggleSearchFlag(raw: string, flag: keyof typeof searchFlags) {
+  const tokens = searchTokens(raw);
+  const rest = tokens.filter(token => flagOf(token) !== flag);
+  if (rest.length === tokens.length) rest.push(searchFlags[flag]);
+  return rest.join(' ');
+}
+
 /** 解析查询表达式。支持引号包裹含空格的值，如 `tag:"设计 系统"`。 */
 export function parseSearchQuery(raw: string): ParsedQuery {
   const out: ParsedQuery = {
     terms: [], tags: [], domains: [], groups: [], unread: false, pinned: false, untagged: false,
   };
-  const tokens = raw.match(/(?:[^\s"]+|"[^"]*")+/g) ?? [];
+  const tokens = searchTokens(raw);
   const unquote = (s: string) => s.replace(/^"|"$/g, '');
   for (const token of tokens) {
-    const lower = token.toLowerCase();
-    if (lower === 'unread' || lower === '未读') { out.unread = true; continue; }
-    if (lower === 'pinned' || lower === '置顶') { out.pinned = true; continue; }
-    if (lower === 'untagged' || lower === '未打标签') { out.untagged = true; continue; }
+    const flag = flagOf(token);
+    if (flag) { out[flag] = true; continue; }
     const colon = token.indexOf(':');
     if (colon > 0) {
       const field = token.slice(0, colon).toLowerCase();
       const value = unquote(token.slice(colon + 1));
-      if (!value) continue;
+      if (!value) { out.terms.push(token.toLowerCase()); continue; }
       if (field === 'tag' || field === '标签') { out.tags.push(value.toLowerCase()); continue; }
       if (field === 'domain' || field === '域名') { out.domains.push(value.toLowerCase()); continue; }
       if (field === 'group' || field === '分组') { out.groups.push(value.toLowerCase()); continue; }
@@ -153,18 +186,23 @@ export function parseSearchQuery(raw: string): ParsedQuery {
   return out;
 }
 
-/** 查询是否含有 DSL 操作符（用于区分普通搜索与高级搜索） */
-export function hasAdvancedSyntax(raw: string): boolean {
-  return /(?:^|\s)(?:tag|domain|group|before|after|标签|域名|分组|之前|之后):/i.test(raw)
-    || /(?:^|\s)(?:unread|pinned|untagged|未读|置顶|未打标签)(?:\s|$)/i.test(raw);
-}
-
 export interface MatchContext {
   /** 分组 id → 完整层级路径文本 */
   groupPathText: Map<string, string>;
+  text?: Map<Bookmark, string>;
 }
 
-/** 判断单个书签是否命中解析后的查询（各条件 AND，同类多值 OR） */
+export function searchText(bm: Bookmark, ctx: MatchContext) {
+  const cached = ctx.text?.get(bm);
+  if (cached !== undefined) return cached;
+  const hay = `${bm.title} ${bm.url} ${getHost(bm.url)} ${bm.description} ${bm.tags.join(' ')} ${
+      bm.groupId ? ctx.groupPathText.get(bm.groupId) ?? '' : ''
+    }`.toLowerCase();
+  ctx.text?.set(bm, hay);
+  return hay;
+}
+
+/** 判断单个书签是否命中解析后的查询（所有条件均须匹配） */
 export function matchesQuery(bm: Bookmark, q: ParsedQuery, ctx: MatchContext): boolean {
   if (q.unread && !bm.readLater) return false;
   if (q.pinned && !bm.pinned) return false;
@@ -172,24 +210,21 @@ export function matchesQuery(bm: Bookmark, q: ParsedQuery, ctx: MatchContext): b
   if (q.after && bm.createdAt < q.after) return false;
   if (q.before && bm.createdAt >= q.before) return false;
   if (q.tags.length && !q.tags.every((t) => bm.tags.some((own) => own.toLowerCase() === t))) return false;
-  const host = getHost(bm.url).toLowerCase();
+  const host = q.domains.length ? getHost(bm.url).toLowerCase() : '';
   if (q.domains.length && !q.domains.every((d) => host === d || host.endsWith(`.${d}`))) return false;
   if (q.groups.length) {
     const path = bm.groupId ? ctx.groupPathText.get(bm.groupId) ?? '' : '';
     if (!q.groups.every((g) => path.toLowerCase().includes(g))) return false;
   }
   if (q.terms.length) {
-    const hay = `${bm.title} ${bm.url} ${getHost(bm.url)} ${bm.description} ${bm.tags.join(' ')} ${
-      bm.groupId ? ctx.groupPathText.get(bm.groupId) ?? '' : ''
-    }`.toLowerCase();
+    const hay = searchText(bm, ctx);
     if (!q.terms.every((t) => hay.includes(t))) return false;
   }
   return true;
 }
 
-/** 智能文件夹匹配：把保存的 query 当作高级搜索执行 */
-export function matchesSmartFolder(bm: Bookmark, folder: SmartFolder, ctx: MatchContext): boolean {
-  return matchesQuery(bm, parseSearchQuery(folder.query), ctx);
+export function compileFolders(folders: SmartFolder[]) {
+  return new Map(folders.map(f => [f.id, parseSearchQuery(f.query)]));
 }
 
 /* ------------------------------ 自动打标签 ------------------------------ */
@@ -271,7 +306,7 @@ export function scoreBookmarkForKeep(bm: Bookmark): { score: number; reasons: st
 
 /**
  * 按 URL 指纹把书签归为重复组。
- * 指纹忽略协议、www、尾斜杠、追踪参数、hash 与 query 顺序，
+ * 指纹忽略协议、www、尾斜杠、追踪参数与不同参数名的排列顺序，
  * 因此 `?utm_source=x`、`http://www.x.com/a/` 与干净网址会被识别为同一条。
  * 回收站与浏览器内部协议不参与处理。
  */
@@ -310,7 +345,7 @@ export function findDuplicateGroups(items: Bookmark[]): DuplicateGroup[] {
 
 /**
  * 计算把被移除书签合并进保留项后的元数据补丁。
- * 标签取并集（规范化去重，写法保留首次出现者）；备注取保留项，空缺时取最长的非空备注；
+ * 标签取并集（规范化去重，写法保留首次出现者）；保留不同备注，按保留项优先排列；
  * 访问数/最近访问取最大值；置顶与阅读清单按「任一为真则真」合并。
  */
 export function mergedKeepPatch(keep: Bookmark, removed: Bookmark[]): Partial<Bookmark> {
@@ -321,13 +356,8 @@ export function mergedKeepPatch(keep: Bookmark, removed: Bookmark[]): Partial<Bo
       if (k && !tagMap.has(k)) tagMap.set(k, tag);
     }
   }
-  let description = keep.description ?? '';
-  if (!description.trim()) {
-    description = removed
-      .map((b) => b.description ?? '')
-      .filter((d) => d.trim())
-      .sort((a, b) => b.length - a.length)[0] ?? '';
-  }
+  const notes = new Set([keep, ...removed].map(b => b.description?.trim()).filter(Boolean));
+  const description = [...notes].join('\n\n');
   return {
     tags: [...tagMap.values()],
     description,

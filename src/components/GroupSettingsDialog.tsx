@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Group } from '../types';
 import { groupSubtreeIds } from '../lib/utils';
 import { useModalFocus } from '../lib/useModalFocus';
-import { PALETTE } from './GroupCreateForm';
+import { PALETTE } from '../lib/palette';
 import { IconCheck, IconClose, IconTrash, IconFolderPlus, IconMoveTo, IconLock, IconDownload } from './Icons';
 import SaveToGroupMenu from './SaveToGroupMenu';
 

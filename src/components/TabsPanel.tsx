@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Bookmark, Group } from '../types';
 import { colorFromString, getHost } from '../lib/utils';
-import type { NewBookmarkInput } from '../store/useBookmarkStore';
+import type { NewBookmarkInput } from '../lib/bookmark';
 import {
   IconTabs, IconRefresh, IconPlus, IconCheck, IconExternal, IconSearch, IconClose, IconLocate,
 } from './Icons';
@@ -19,6 +19,7 @@ interface OpenTab {
 }
 
 interface Props {
+  searchRef: React.RefObject<HTMLInputElement>;
   bookmarks: Bookmark[];
   groups: Group[];
   defaultGroupId?: string | null;
@@ -46,7 +47,7 @@ function TabFavicon({ tab }: { tab: OpenTab }) {
 }
 
 export default function TabsPanel({
-  bookmarks, groups, defaultGroupId = null, onRequestCreate,
+  searchRef, bookmarks, groups, defaultGroupId = null, onRequestCreate,
   onAddOne, onAddMany, onOpenTab, onLocate, onCount,
 }: Props) {
   const [tabs, setTabs] = useState<OpenTab[]>([]);
@@ -96,10 +97,12 @@ export default function TabsPanel({
     const onUpdated = (_id: number, info: chrome.tabs.TabChangeInfo) => {
       if (info.url || info.title || info.status === 'complete') changed();
     };
+    chrome.tabs.onActivated.addListener(changed);
     chrome.tabs.onCreated.addListener(changed);
     chrome.tabs.onRemoved.addListener(changed);
     chrome.tabs.onUpdated.addListener(onUpdated);
     return () => {
+      chrome.tabs.onActivated.removeListener(changed);
       chrome.tabs.onCreated.removeListener(changed);
       chrome.tabs.onRemoved.removeListener(changed);
       chrome.tabs.onUpdated.removeListener(onUpdated);
@@ -180,6 +183,13 @@ export default function TabsPanel({
       <div className="tabs-search">
         <IconSearch size={14} className="tabs-search__icon" />
         <input
+          ref={searchRef}
+          onKeyDown={e => {
+            if (e.key !== 'Escape') return;
+            e.stopPropagation();
+            if (query) setQuery('');
+            else e.currentTarget.blur();
+          }}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="筛选标签页…"

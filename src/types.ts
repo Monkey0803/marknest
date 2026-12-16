@@ -25,7 +25,7 @@ export interface Bookmark {
   order: number;
   /** 回收站：软删除时间戳。有值表示已进入回收站，常规视图不展示 */
   deletedAt?: number;
-  /** 分层存储：冷数据下沉到 chrome.storage.local 后仍保留在 state 中，此标记用于统计与展示 */
+  /** 分层存储：归档仅标记，继续参与同步 */
   archived?: boolean;
   /** 来源：浏览器书签增量同步的源节点 id，用于识别与更新同源书签 */
   browserId?: string;
@@ -76,7 +76,7 @@ export interface HealthMonitor {
   intervalHours: number;
   /** 上次检测时间 */
   lastRunAt: number;
-  /** 上次检测发现的死链书签 id（用于角标提示） */
+  /** 待复查链接的书签 id（用于角标提示） */
   deadIds: string[];
 }
 
@@ -111,6 +111,9 @@ export interface Group {
 }
 
 export interface Settings {
+  compact: boolean;
+  followMode: import('./lib/sidebar').FollowMode;
+  rememberSidebar: boolean;
   theme: ThemeMode;
   view: ViewMode;
   sort: SortMode;
@@ -148,6 +151,7 @@ export type SyncPhase = 'idle' | 'syncing' | 'synced' | 'error' | 'local';
 
 export interface SyncStatus {
   phase: SyncPhase;
+  issue?: 'read' | 'damaged' | 'backup' | 'write' | 'quota' | 'conflict' | 'queue';
   message: string;
   lastSyncedAt: number;
 }

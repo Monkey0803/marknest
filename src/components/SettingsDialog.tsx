@@ -1,7 +1,8 @@
+import ArchiveReview from './ArchiveReview';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type {
-  ArchiveConfig, AutoTagRule, BrowserSyncState, Group, HealthMonitor, Settings,
+  ArchiveConfig, AutoTagRule, Bookmark, BrowserSyncState, Group, HealthMonitor, Settings,
 } from '../types';
 import { SHORTCUT_ACTIONS, hashPin, keyComboFromEvent } from '../lib/features';
 import { useModalFocus } from '../lib/useModalFocus';
@@ -17,11 +18,11 @@ interface Props {
   open: boolean;
   settings: Settings;
   groups: Group[];
-  archivedCount: number;
+  bookmarks: Bookmark[];
+  failureCount: number;
   onClose: () => void;
   onPatch: (patch: Partial<Settings>) => void;
-  onRunArchive: (days: number) => void;
-  onUnarchiveAll: () => void;
+  onArchive: (ids: string[], archive: boolean) => void;
   onRunHealthCheck: () => void;
   onSetPin: (hash: string | undefined) => void;
   /** 读取浏览器书签文件夹树，返回 [{ id, title }]，用于配置文件夹映射 */
@@ -29,8 +30,8 @@ interface Props {
 }
 
 export default function SettingsDialog({
-  open, settings, groups, archivedCount, onClose, onPatch,
-  onRunArchive, onUnarchiveAll, onRunHealthCheck, onSetPin, onLoadBrowserFolders,
+  open, settings, groups, bookmarks, failureCount, onClose, onPatch,
+  onArchive, onRunHealthCheck, onSetPin, onLoadBrowserFolders,
 }: Props) {
   const modalRef = useRef<HTMLDivElement>(null);
   useModalFocus(open, modalRef, onClose);
@@ -87,17 +88,47 @@ export default function SettingsDialog({
           <button className="icon-btn" onClick={onClose} aria-label="关闭"><IconClose size={18} /></button>
         </div>
         <div className="settings-layout">
-          <nav className="settings-nav" role="tablist">
+          <nav className="settings-nav" role="tablist" aria-label="设置分类"
+            onKeyDown={e => {
+              const current = tabs.findIndex(t => t.id === tab);
+              const next: Record<string, number> = {
+                ArrowRight: current + 1, ArrowDown: current + 1, ArrowLeft: current - 1, ArrowUp: current - 1,
+                Home: 0, End: tabs.length - 1,
+              };
+              if (!Object.hasOwn(next, e.key)) return;
+              e.preventDefault();
+              const index = (next[e.key] + tabs.length) % tabs.length;
+              setTab(tabs[index].id);
+              e.currentTarget.querySelectorAll('button')[index].focus();
+            }}>
             {tabs.map((t) => (
-              <button key={t.id} className={`settings-nav__item ${tab === t.id ? 'is-active' : ''}`} onClick={() => setTab(t.id)} role="tab" aria-selected={tab === t.id}>
+              <button key={t.id} className={`settings-nav__item ${tab === t.id ? 'is-active' : ''}`} onClick={() => setTab(t.id)}
+                id={`settings-${t.id}`} role="tab" aria-selected={tab === t.id}
+                tabIndex={tab === t.id ? 0 : -1} aria-controls="settings-panel">
                 {t.icon}{t.label}
               </button>
             ))}
           </nav>
-          <div className="settings-body">
+          <div key={tab} className="settings-body" role="tabpanel" id="settings-panel" aria-labelledby={`settings-${tab}`}>
             {tab === 'general' && (
               <>
-                <h3>常规</h3>
+                <h3>显示与导航</h3>
+                <label className="toggle-row">
+                  <span><strong>紧凑模式</strong><small>缩小卡片间距，标题和备注各显示一行</small></span>
+                  <input type="checkbox" checked={settings.compact} onChange={e => onPatch({ compact: e.target.checked })} />
+                </label>
+                <label className="toggle-row follow-setting">
+                  <span><strong>侧栏自动定位</strong><small>切换网页时的行为，手动定位始终可用</small></span>
+                  <select aria-label="侧栏自动定位" value={settings.followMode} onChange={e => onPatch({ followMode: e.target.value as Settings['followMode'] })}>
+                    <option value="jump">跳转并高亮</option>
+                    <option value="highlight">仅高亮</option>
+                    <option value="off">关闭</option>
+                  </select>
+                </label>
+                <label className="toggle-row">
+                  <span><strong>记住侧栏位置</strong><small>在本机恢复分组、折叠状态和阅读位置。自动跳转优先。</small></span>
+                  <input type="checkbox" checked={settings.rememberSidebar} onChange={e => onPatch({ rememberSidebar: e.target.checked })} />
+                </label>
                 <label className="toggle-row">
                   <span><strong>清理追踪参数</strong><small>收藏时自动移除 utm_*、fbclid 等参数，不影响去重与正常 query</small></span>
                   <input type="checkbox" checked={settings.stripTracking} onChange={(e) => onPatch({ stripTracking: e.target.checked })} />
@@ -141,17 +172,17 @@ export default function SettingsDialog({
                   <input type="checkbox" checked={settings.browserSync.enabled} onChange={(e) => patchBrowserSync({ enabled: e.target.checked })} />
                 </label>
                 <label className="toggle-row">
-                  <span><strong>同步文件夹为分组</strong><small>把浏览器书签文件夹映射为 Marknest 分组</small></span>
+                  <span><strong>同步文件夹为分组</strong><small>关闭后，浏览器中的移动和文件夹改名不会改变已有分组。</small></span>
                   <input type="checkbox" checked={settings.browserSync.syncFolders} onChange={(e) => patchBrowserSync({ syncFolders: e.target.checked })} />
                 </label>
                 <label className="toggle-row">
-                  <span><strong>删除同步到回收站</strong><small>浏览器里删掉的书签进入回收站（可还原），而非直接消失</small></span>
+                  <span><strong>删除同步到回收站</strong><small>开启时可从回收站还原。关闭后，浏览器删除的书签也会从 Marknest 永久删除。</small></span>
                   <input type="checkbox" checked={settings.browserSync.syncRemovals} onChange={(e) => patchBrowserSync({ syncRemovals: e.target.checked })} />
                 </label>
 
                 <div className="folder-map">
                   <h4>文件夹映射</h4>
-                  <p className="hint">把浏览器文件夹绑定到指定分组，增量同步时书签会进入对应分组。全量导入会自动建立映射，这里可手动调整。</p>
+                  <p className="hint">把浏览器文件夹绑定到指定分组，增量同步时书签会进入对应分组。全量导入优先沿用已有映射，未映射的文件夹按层级匹配或新建分组。</p>
                   {folderLoadError && <p className="hint hint--error">{folderLoadError}</p>}
                   {groups.length === 0 && <p className="hint">还没有分组，请先到主界面新建一个分组。</p>}
                   {Object.entries(settings.browserSync.folderMap).map(([browserId, groupId]) => (
@@ -215,7 +246,7 @@ export default function SettingsDialog({
                 </label>
                 <button className="btn btn--ghost btn--sm" onClick={onRunHealthCheck}><IconRefresh size={13} /> 立即检测并查看结果</button>
                 {settings.healthMonitor.lastRunAt > 0 && (
-                  <p className="hint">上次检测：{new Date(settings.healthMonitor.lastRunAt).toLocaleString('zh-CN')}，发现 {settings.healthMonitor.deadIds.length} 个死链</p>
+                  <p className="hint">上次检测：{new Date(settings.healthMonitor.lastRunAt).toLocaleString('zh-CN')}，{failureCount} 个可见链接待复查</p>
                 )}
               </>
             )}
@@ -223,15 +254,12 @@ export default function SettingsDialog({
             {tab === 'archive' && (
               <>
                 <h3>分层存储</h3>
-                <p className="hint">把长期未访问的冷书签标记为归档，便于整理；归档书签仍可在全部书签里浏览（卡片带「归档」标记），随时一键取回。为跨设备一致，归档书签同样占用 sync 配额，本机 local 另存一份副本兜底。归档为手动操作，点击下方按钮按阈值执行。</p>
+                <p className="hint">按收藏、编辑和在 Marknest 内访问的最近日期筛选。置顶和稍后阅读不参与归档。归档只添加标记，仍可浏览、同步和取回，不释放同步空间。</p>
                 <label className="field">
-                  <span>冷书签阈值：超过多少天未访问（供手动归档使用，0 = 关闭按钮）</span>
+                  <span>未活动天数（0 表示关闭归档）</span>
                   <input type="number" min={0} value={settings.archive.idleDays} onChange={(e) => patchArchive({ idleDays: Math.max(0, Number(e.target.value) || 0) })} />
                 </label>
-                <div className="archive-actions">
-                  <button className="btn btn--primary btn--sm" onClick={() => onRunArchive(settings.archive.idleDays || 180)} disabled={settings.archive.idleDays <= 0}>按当前设置归档</button>
-                  <button className="btn btn--ghost btn--sm" onClick={onUnarchiveAll} disabled={archivedCount === 0}>取回全部归档（{archivedCount}）</button>
-                </div>
+                <ArchiveReview bookmarks={bookmarks} days={settings.archive.idleDays} onArchive={onArchive} />
                 {settings.archive.lastRunAt > 0 && <p className="hint">上次归档：{new Date(settings.archive.lastRunAt).toLocaleString('zh-CN')}</p>}
               </>
             )}

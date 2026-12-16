@@ -49,6 +49,7 @@ export default function QuickSwitcher({
   }, [open]);
 
   const { rows, totalMatches } = React.useMemo(() => {
+    if (!open) return { rows: [], totalMatches: 0 };
     const query = q.trim().toLowerCase();
     const match = (text: string) => !query || text.toLowerCase().includes(query);
     const out: Row[] = [];
@@ -77,7 +78,7 @@ export default function QuickSwitcher({
       }
     }
     return { rows: out.slice(0, 14), totalMatches: total };
-  }, [q, commands, groups, bookmarks]);
+  }, [open, q, commands, groups, bookmarks]);
 
   // 输入变化后光标回到第一项；结果数量变化（如零结果）时把索引夹回合法范围
   React.useEffect(() => setIdx(0), [q]);

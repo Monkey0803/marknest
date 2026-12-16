@@ -16,10 +16,15 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm run build
+      - run: npm run verify
       - name: Upload dist artifact
         uses: actions/upload-artifact@v4
         with:
           name: marknest-dist
           path: dist/
+      - name: Upload verified package
+        uses: actions/upload-artifact@v4
+        with:
+          name: marknest-package
+          path: artifacts/marknest-v*.zip
+          if-no-files-found: error

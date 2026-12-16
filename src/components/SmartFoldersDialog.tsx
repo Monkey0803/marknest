@@ -5,7 +5,7 @@ import { uid } from '../lib/utils';
 import { IconClose, IconPlus, IconTrash, IconSmartFolder, IconPencil } from './Icons';
 
 interface Props {
-  open: boolean;
+  initialQuery: string;
   folders: SmartFolder[];
   counts: Record<string, number>;
   onClose: () => void;
@@ -15,12 +15,11 @@ interface Props {
 const COLORS = ['#6a9bcc', '#c98b5e', '#7fb08a', '#b07fb0', '#d4a63c', '#89a3b5'];
 const EXAMPLES = ['tag:设计', 'domain:github.com', 'group:工作 未读', 'pinned', 'after:2026-01-01'];
 
-export default function SmartFoldersDialog({ open, folders, counts, onClose, onSave }: Props) {
+export default function SmartFoldersDialog({ initialQuery, folders, counts, onClose, onSave }: Props) {
   const modalRef = useRef<HTMLDivElement>(null);
-  useModalFocus(open, modalRef, onClose);
-  const [draft, setDraft] = useState<{ id?: string; name: string; query: string; color: string } | null>(null);
-
-  if (!open) return null;
+  useModalFocus(true, modalRef, onClose);
+  const [draft, setDraft] = useState<{ id?: string; name: string; query: string; color: string } | null>(initialQuery
+    ? { name: '', query: initialQuery, color: COLORS[folders.length % COLORS.length] } : null);
 
   const startEdit = (f?: SmartFolder) => {
     setDraft(f
@@ -58,9 +57,10 @@ export default function SmartFoldersDialog({ open, folders, counts, onClose, onS
         </div>
         <div className="modal__body">
           <p className="hint">把搜索条件保存为虚拟分组，像普通分组一样出现在侧栏。支持 tag / domain / group / before / after / unread / pinned。</p>
-          <button className="btn btn--primary btn--sm" onClick={() => startEdit()}>
+          {initialQuery && draft && !draft.id && <p className="hint">仅保存搜索框中的条件，智能文件夹会在全部可见书签中查找。</p>}
+          {!draft && <button className="btn btn--primary btn--sm" onClick={() => startEdit()}>
             <IconPlus size={13} /> 新建智能文件夹
-          </button>
+          </button>}
 
           {draft && (
             <div className="sf-editor">

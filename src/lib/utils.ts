@@ -250,21 +250,30 @@ export interface HighlightSegment {
 }
 
 /**
- * 把文本按查询词的命中位置切成片段（大小写不敏感，只取第一段连续命中，
+ * 把文本按查询词的命中位置切成片段（大小写不敏感，合并重叠命中，
  * 中文/英文关键词都能覆盖）。无命中时返回整段未命中，调用方可直接渲染原文。
  */
-export function highlightSegments(text: string, query: string): HighlightSegment[] {
-  const q = query.trim().toLowerCase();
-  if (!q || !text) return [{ text, hit: false }];
+export function highlightSegments(text: string, terms: string[]): HighlightSegment[] {
   const lower = text.toLowerCase();
-  const idx = lower.indexOf(q);
-  if (idx < 0) return [{ text, hit: false }];
-  const segs: HighlightSegment[] = [];
-  if (idx > 0) segs.push({ text: text.slice(0, idx), hit: false });
-  segs.push({ text: text.slice(idx, idx + q.length), hit: true });
-  const rest = text.slice(idx + q.length);
-  if (rest) segs.push({ text: rest, hit: false });
-  return segs;
+  const hits: number[][] = [];
+  for (const term of terms) {
+    if (!term) continue;
+    let start = lower.indexOf(term);
+    while (start >= 0) {
+      hits.push([start, start + term.length]);
+      start = lower.indexOf(term, start + term.length);
+    }
+  }
+  const segments: HighlightSegment[] = [];
+  let end = 0;
+  for (const [start, stop] of hits.sort((a, b) => a[0] - b[0])) {
+    if (stop <= end) continue;
+    if (start > end) segments.push({ text: text.slice(end, start), hit: false });
+    segments.push({ text: text.slice(Math.max(start, end), stop), hit: true });
+    end = stop;
+  }
+  if (end < text.length) segments.push({ text: text.slice(end), hit: false });
+  return segments;
 }
 
 export function relativeTime(ts: number): string {
@@ -298,28 +307,6 @@ export function sortBookmarks(items: Bookmark[], mode: SortMode): Bookmark[] {
         (a, b) => Number(b.pinned) - Number(a.pinned) || a.order - b.order,
       );
   }
-}
-
-/** 找出 URL 完全相同的重复书签分组（返回重复项 id 列表） */
-export function findDuplicates(items: Bookmark[]): string[] {
-  const seen = new Map<string, Bookmark[]>();
-  for (const bm of items) {
-    const key = normalizeUrl(bm.url).replace(/\/+$/, '').toLowerCase();
-    const arr = seen.get(key) ?? [];
-    arr.push(bm);
-    seen.set(key, arr);
-  }
-  const dupIds: string[] = [];
-  for (const arr of seen.values()) {
-    if (arr.length > 1) {
-      // 保留最早创建的一条，其余标记为重复
-      arr
-        .sort((a, b) => a.createdAt - b.createdAt)
-        .slice(1)
-        .forEach((bm) => dupIds.push(bm.id));
-    }
-  }
-  return dupIds;
 }
 
 /* ----------------------- 重复标签检测 ----------------------- */

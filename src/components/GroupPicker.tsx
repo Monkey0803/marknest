@@ -2,7 +2,7 @@ import type { Group } from '../types';
 import { buildGroupTree, flattenGroupTree } from '../lib/utils';
 import { IconPlus } from './Icons';
 
-export { PALETTE } from './GroupCreateForm';
+export { PALETTE } from '../lib/palette';
 
 const NEW_VALUE = '__create_new_group__';
 

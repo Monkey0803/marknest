@@ -1,3 +1,5 @@
+import { previewBatch, type BatchChange, type BatchRule } from '../lib/batch';
+import type { Bookmark } from '../types';
 import { useRef, useState } from 'react';
 import { useModalFocus } from '../lib/useModalFocus';
 import { IconClose, IconEdit } from './Icons';
@@ -5,17 +7,15 @@ import { IconClose, IconEdit } from './Icons';
 type Mode = 'desc' | 'url' | 'rename';
 
 interface Props {
-  open: boolean;
-  count: number;
+  items: Bookmark[];
   onClose: () => void;
-  onSetDescription: (value: string) => void;
-  onReplaceUrl: (from: string, to: string) => void;
-  onRename: (find: string, replace: string, prefix: string, suffix: string) => void;
+  onApply: (changes: BatchChange[]) => void;
 }
 
-export default function BatchEditDialog({ open, count, onClose, onSetDescription, onReplaceUrl, onRename }: Props) {
+export default function BatchEditDialog({ items, onClose, onApply }: Props) {
   const modalRef = useRef<HTMLDivElement>(null);
-  useModalFocus(open, modalRef, onClose);
+  useModalFocus(true, modalRef, onClose);
+  const [confirmClear, setConfirmClear] = useState(false);
   const [mode, setMode] = useState<Mode>('desc');
   const [desc, setDesc] = useState('');
   const [urlFrom, setUrlFrom] = useState('http://');
@@ -25,20 +25,17 @@ export default function BatchEditDialog({ open, count, onClose, onSetDescription
   const [prefix, setPrefix] = useState('');
   const [suffix, setSuffix] = useState('');
 
-  if (!open) return null;
-
-  const submit = () => {
-    if (mode === 'desc') onSetDescription(desc);
-    else if (mode === 'url') onReplaceUrl(urlFrom, urlTo);
-    else onRename(find, replace, prefix, suffix);
-    onClose();
-  };
+  const rule: BatchRule = mode === 'desc' ? { field: 'description', value: desc }
+    : mode === 'url' ? { field: 'url', from: urlFrom, to: urlTo }
+    : { field: 'title', find, replace, prefix, suffix };
+  const { changes, invalid } = previewBatch(items, rule);
+  const clearing = mode === 'desc' && !desc.trim() && changes.length > 0;
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <div ref={modalRef} tabIndex={-1} className="modal" role="dialog" aria-modal="true" aria-label="批量编辑" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal__head">
-          <h2 className="modal__title"><IconEdit size={17} style={{ verticalAlign: '-3px', marginRight: 6 }} />批量编辑 {count} 个书签</h2>
+          <h2 className="modal__title"><IconEdit size={17} style={{ verticalAlign: '-3px', marginRight: 6 }} />批量编辑 {items.length} 个书签</h2>
           <button className="icon-btn" onClick={onClose} aria-label="关闭"><IconClose size={18} /></button>
         </div>
         <div className="modal__body">
@@ -51,7 +48,7 @@ export default function BatchEditDialog({ open, count, onClose, onSetDescription
           {mode === 'desc' && (
             <label className="field">
               <span>新备注（留空则清空所有选中项的备注）</span>
-              <textarea value={desc} onChange={(e) => setDesc(e.target.value)} rows={4} placeholder="输入备注内容…" autoFocus />
+              <textarea value={desc} onChange={(e) => { setDesc(e.target.value); setConfirmClear(false); }} rows={4} placeholder="输入备注内容…" autoFocus />
             </label>
           )}
           {mode === 'url' && (
@@ -69,10 +66,22 @@ export default function BatchEditDialog({ open, count, onClose, onSetDescription
               <label className="field"><span>标题后缀</span><input value={suffix} onChange={(e) => setSuffix(e.target.value)} placeholder="可选" /></label>
             </>
           )}
+          <section className="batch-preview" aria-label="修改预览">
+            <strong aria-live="polite">将修改 {changes.length} 项，跳过 {items.length - changes.length} 项</strong>
+            {invalid > 0 && <p className="hint hint--error">{invalid} 项{mode === 'url' ? '网址不符合 HTTP 或 HTTPS 格式' : '标题为空'}，已跳过</p>}
+            {changes.slice(0, 3).map(change => (
+              <div key={change.id}>
+                <del title={change.before}>{change.before || '（空）'}</del>
+                <ins title={change.after}>{change.after || '（清空）'}</ins>
+              </div>
+            ))}
+            {changes.length > 3 && <small>仅展示前 3 项变更</small>}
+            {clearing && <label><input type="checkbox" checked={confirmClear} onChange={e => setConfirmClear(e.target.checked)} /> 确认清空以上 {changes.length} 条备注</label>}
+          </section>
         </div>
         <div className="modal__foot">
           <button className="btn btn--ghost" onClick={onClose}>取消</button>
-          <button className="btn btn--primary" onClick={submit}>应用到 {count} 个书签</button>
+          <button className="btn btn--primary" disabled={!changes.length || (clearing && !confirmClear)} onClick={() => onApply(changes)}>应用到 {changes.length} 个书签</button>
         </div>
       </div>
     </div>

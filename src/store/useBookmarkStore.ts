@@ -1,67 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  AppState,
-  Bookmark,
-  Group,
-  Settings,
-  SortMode,
-  SyncStatus,
-  ThemeMode,
-  ViewMode,
-} from '../types';
-import {
-  defaultState,
-  estimateBytes,
-  loadState,
-  normalizeGroups,
-  onExternalChange,
-  PENDING_ADD_KEY,
-  saveArchivedBookmarks,
-  saveState,
-  SyncAbortedError,
-  SYNC_QUOTA,
-  type PendingAdd,
-} from '../lib/storage';
+import { canArchive, updateFailures, type LinkCheckResult } from '../lib/health';
+import { applyBatch, type BatchChange } from '../lib/batch';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import type { AppState, Bookmark, Group, Settings, SortMode, ThemeMode, ViewMode } from '../types';
+import { estimateBytes, SYNC_QUOTA, validateState } from '../lib/storage';
+import { makeBookmark, type NewBookmarkInput } from '../lib/bookmark';
+import { mergeBrowserTree } from '../lib/browserImport';
+import { accessibleLibrary, updateTrash } from '../lib/visibility';
 import { uid } from '../lib/utils';
-import { autoTagsFor, stripTrackingParams } from '../lib/features';
-import {
-  BROWSER_EVENTS_KEY,
-  clearBrowserEvents,
-  mergeBrowserEvents,
-  readBrowserEvents,
-} from '../lib/browserSync';
-
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
-/** 写入世代号：远端加载时递增，使在途的旧快照写入失效，避免覆盖刚拉取的云端数据 */
-let writeGeneration = 0;
-
-/**
- * 把 chrome.storage.sync 的写入错误翻译成用户能对症处理的提示：
- * Chrome 的报错文本（如 QUOTA_BYTES、MAX_WRITE_OPERATIONS、网络错误）差异较大，按关键词归类。
- */
-function describeSyncError(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err);
-  if (/quota/i.test(msg)) {
-    return '同步容量已达上限（100 KB）：先导出 JSON 备份，再清理部分书签后重试';
-  }
-  if (/MAX_WRITE_OPERATIONS|write operations/i.test(msg)) {
-    return '同步写入过于频繁：稍等一两分钟再点「重试」即可';
-  }
-  if (/network|net::|connection|timed?\s?out|offline/i.test(msg)) {
-    return '网络不可用：改动暂存在本地，恢复联网后点「重试」';
-  }
-  return '同步失败：请确认 Chrome 已登录 Google 账户并开启了同步';
-}
-
-export interface NewBookmarkInput {
-  title: string;
-  url: string;
-  description?: string;
-  groupId?: string | null;
-  tags?: string[];
-  /** 网站图标地址（来自浏览器标签页 favIconUrl），为空时由展示层从域名推导 */
-  favicon?: string;
-}
+import { SyncController } from './syncController';
 
 export interface NewGroupInput {
   name: string;
@@ -71,281 +17,51 @@ export interface NewGroupInput {
 }
 
 export function useBookmarkStore() {
-  const [state, setState] = useState<AppState>(defaultState);
-  const [ready, setReady] = useState(false);
-  const [sync, setSync] = useState<SyncStatus>({
-    phase: 'syncing',
-    message: '正在载入云端数据',
-    lastSyncedAt: 0,
-  });
-  /** 最近一次自己成功写入的 updatedAt，用于识别「自己的写入」触发的 onChanged */
-  const lastSelfWriteAt = useRef(0);
-  /** 初始加载是否完成：完成前的 meta 写入（首次安装）不应触发远端拉取 */
-  const readyRef = useRef(false);
-  /** 同步镜像最新状态，供 moveGroup 之类需要「读当前值再判断」的操作使用 */
-  const stateRef = useRef(state);
-  stateRef.current = state;
-
-  // 初始加载
-  useEffect(() => {
-    let alive = true;
-    loadState()
-      .then((loaded) => {
-        if (!alive) return;
-        setState(loaded);
-        readyRef.current = true;
-        setReady(true);
-        setSync({
-          phase: 'synced',
-          message: '已与 Google 账户同步',
-          lastSyncedAt: loaded.settings.lastSyncedAt,
-        });
-      })
-      .catch((err) => {
-        if (!alive) return;
-        console.error('loadState failed', err);
-        setReady(true);
-        setSync({ phase: 'error', message: '无法读取同步存储', lastSyncedAt: 0 });
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  /** 本地未落盘时被其他设备覆盖，保留一份快照供用户恢复 */
-  const [conflictBackup, setConflictBackup] = useState<AppState | null>(null);
-
-  // 持久化：深度比较不需要，采用防抖；写入期间标记 syncing
-  const persist = useCallback((next: AppState) => {
-    setSync((s) => ({ ...s, phase: 'syncing', message: '正在同步到 Google 账户' }));
-    if (saveTimer) clearTimeout(saveTimer);
-    // 捕获本次写入的世代号：若期间有远端数据到达并递增了世代，写入会被作废
-    const gen = ++writeGeneration;
-    saveTimer = setTimeout(async () => {
-      try {
-        // shouldAbort 让 saveState 在每次真正写盘前再确认一次世代仍有效；
-        // onCommit 在写 meta 前回传时间戳，提前标记为自己的写入，避免自触发重载
-        const now = await saveState(
-          next,
-          () => gen !== writeGeneration,
-          (at) => { if (gen === writeGeneration) lastSelfWriteAt.current = at; },
-        );
-        if (gen !== writeGeneration) return; // 期间被远端加载作废：不更新 UI，也不覆盖状态
-        lastSelfWriteAt.current = Math.max(lastSelfWriteAt.current, now);
-        setSync({
-          phase: 'synced',
-          message: '已与 Google 账户同步',
-          lastSyncedAt: now,
-        });
-      } catch (err) {
-        if (err instanceof SyncAbortedError || gen !== writeGeneration) return;
-        console.error('saveState failed', err);
-        setSync({
-          phase: 'error',
-          message: describeSyncError(err),
-          lastSyncedAt: next.settings.lastSyncedAt,
-        });
-      } finally {
-        if (gen === writeGeneration) saveTimer = null;
-      }
-    }, 180);
-  }, []);
-
-  // 统一的状态更新入口：更新内存态并触发持久化
-  const commit = useCallback(
-    (updater: (prev: AppState) => AppState) => {
-      setState((prev) => {
-        const next = updater(prev);
-        persist(next);
-        return next;
-      });
-    },
-    [persist],
-  );
-
-  /** 右键菜单入队的书签由这里消费：引用在 addBookmark 定义后回填 */
-  const drainPendingRef = useRef<() => void>(() => {});
-
-  // 监听外部（其他设备/标签页）变更，重新载入
-  useEffect(() => {
-    let remoteLoading = false;
-    return onExternalChange((remoteAt, pendingAdd) => {
-      if (!readyRef.current) return;
-      // 右键收藏队列：单独消费，不走远端重载（meta 未变）
-      if (pendingAdd) drainPendingRef.current();
-      if (remoteAt <= 0) return;
-      if (remoteLoading) return;
-      // 云端更新不比自己最近写入的时间新 → 是自己的写入触发的回调，忽略
-      const localAt = Math.max(lastSelfWriteAt.current, stateRef.current.settings.lastSyncedAt ?? 0);
-      if (remoteAt <= localAt) return;
-
-      // 本地还有未落盘的改动却先收到了远端更新：留快照，避免用户改动被静默覆盖
-      const hadPendingLocalWrite = saveTimer !== null;
-      const localSnapshot = stateRef.current;
-      // 关键：取消待写定时器 + 递增世代，让在途/待写的本地快照不再覆盖刚拉取的远端数据
-      if (saveTimer) {
-        clearTimeout(saveTimer);
-        saveTimer = null;
-      }
-      writeGeneration += 1;
-      remoteLoading = true;
-      setSync((s) => ({ ...s, phase: 'syncing', message: '检测到其他设备的更新' }));
-      loadState()
-        .then((loaded) => {
-          setState(loaded);
-          lastSelfWriteAt.current = loaded.settings.lastSyncedAt ?? remoteAt;
-          if (hadPendingLocalWrite) setConflictBackup(localSnapshot);
-          setSync({
-            phase: 'synced',
-            message: hadPendingLocalWrite
-              ? '已载入云端版本（你的未保存改动已备份）'
-              : '已从 Google 账户拉取最新数据',
-            lastSyncedAt: loaded.settings.lastSyncedAt,
-          });
-        })
-        .catch(() =>
-          setSync({ phase: 'error', message: '拉取云端数据失败', lastSyncedAt: 0 }),
-        )
-        .finally(() => {
-          remoteLoading = false;
-        });
-    });
-  }, []);
-
-  // 浏览器书签事件写入 local：单独监听并消费（service worker 端产生）
-  useEffect(() => {
-    const handler = (
-      changes: { [key: string]: chrome.storage.StorageChange },
-      area: string,
-    ) => {
-      if (area === 'local' && changes[BROWSER_EVENTS_KEY]?.newValue) {
-        drainBrowserRef.current();
-      }
-    };
-    chrome.storage.onChanged.addListener(handler);
-    return () => chrome.storage.onChanged.removeListener(handler);
-  }, []);
-
-  /* ------------------------- 书签操作 ------------------------- */
-  /** 容量预检：写入后的总字节数是否超过 chrome.storage.sync 的 100KB 配额（按 v2 压缩流程估算） */
-  const quotaDeny = useCallback((message: string) => {
-    setSync({
-      phase: 'error',
-      message,
-      lastSyncedAt: stateRef.current.settings.lastSyncedAt,
-    });
-  }, []);
+  const [controller] = useState(() => new SyncController());
+  const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  const { commit } = controller;
+  useEffect(controller.start, [controller]);
 
   const addBookmark = useCallback(
     async (input: NewBookmarkInput): Promise<Bookmark | null> => {
-      const now = Date.now();
-      const settings = stateRef.current.settings;
-      const cleanUrl = settings.stripTracking ? stripTrackingParams(input.url.trim()) : input.url.trim();
-      const tags = [...(input.tags ?? [])];
-      // 自动打标签：按域名/关键词规则追加
-      const draft = { tags } as Bookmark;
-      const auto = autoTagsFor(settings.autoTagRules, { ...draft, url: cleanUrl, title: input.title });
-      auto.forEach((t) => { if (!tags.includes(t)) tags.push(t); });
-      const bm: Bookmark = {
-        id: uid(),
-        title: input.title.trim() || cleanUrl,
-        url: cleanUrl,
-        description: input.description?.trim() ?? '',
-        groupId: input.groupId ?? null,
-        tags,
-        favicon: input.favicon ?? '',
-        createdAt: now,
-        updatedAt: now,
-        visitedAt: 0,
-        visits: 0,
-        pinned: false,
-        order: now,
-      };
+      const bm = makeBookmark(input, controller.getSnapshot().state.settings, Date.now());
       // 容量预检：超限时拒绝写入，避免整次同步失败
       const bytes = await estimateBytes({
-        ...stateRef.current,
-        bookmarks: [bm, ...stateRef.current.bookmarks],
+        ...controller.getSnapshot().state,
+        bookmarks: [bm, ...controller.getSnapshot().state.bookmarks],
       });
       if (bytes > SYNC_QUOTA) {
-        quotaDeny(`同步空间不足：该书签写入后超出 100 KB 上限，请清理或备份书签`);
+        controller.quotaDeny();
         return null;
       }
       commit((prev) => ({ ...prev, bookmarks: [bm, ...prev.bookmarks] }));
       return bm;
     },
-    [commit, quotaDeny],
+    [commit, controller],
   );
-
-  /** 消费右键菜单收藏队列：逐条走 addBookmark（自带 URL 去重 / 容量预检 / v3 持久化） */
-  const drainPending = useCallback(async () => {
-    let items: PendingAdd[] = [];
-    try {
-      const obj = await chrome.storage.sync.get(PENDING_ADD_KEY);
-      items = (obj[PENDING_ADD_KEY] as PendingAdd[] | undefined) ?? [];
-    } catch {
-      return;
-    }
-    if (!items.length) return;
-    // 先清空再写：即便中途失败也不会重复消费同一批
-    await chrome.storage.sync.remove(PENDING_ADD_KEY).catch(() => {});
-    for (const item of items) {
-      if (!/^https?:\/\//i.test(item.url)) continue;
-      await addBookmark({
-        title: item.title || item.url,
-        url: item.url,
-        favicon: item.favicon ?? '',
-      });
-    }
-  }, [addBookmark]);
-  drainPendingRef.current = () => { void drainPending(); };
-
-  // 初始加载完成后也消费一次：扩展未打开时积攒的右键收藏
-  useEffect(() => {
-    if (ready) drainPendingRef.current();
-  }, [ready]);
 
   /** 批量添加书签（单次写入，用于从打开的标签页一键导入）。
    *  返回：新增条数；-1 表示超出同步容量，本次未写入。 */
   const addBookmarks = useCallback(
     async (inputs: NewBookmarkInput[]): Promise<number> => {
       const now = Date.now();
-      const settings = stateRef.current.settings;
-      const items: Bookmark[] = inputs.map((input, i) => {
-        const cleanUrl = settings.stripTracking ? stripTrackingParams(input.url.trim()) : input.url.trim();
-        const tags = [...(input.tags ?? [])];
-        const auto = autoTagsFor(settings.autoTagRules, { tags, url: cleanUrl, title: input.title } as Bookmark);
-        auto.forEach((t) => { if (!tags.includes(t)) tags.push(t); });
-        return {
-          id: uid(),
-          title: input.title.trim() || cleanUrl,
-          url: cleanUrl,
-          description: input.description?.trim() ?? '',
-          groupId: input.groupId ?? null,
-          tags,
-          favicon: input.favicon ?? '',
-          createdAt: now + i,
-          updatedAt: now + i,
-          visitedAt: 0,
-          visits: 0,
-          pinned: false,
-          order: now + i,
-        };
-      });
+      const settings = controller.getSnapshot().state.settings;
+      const items = inputs.map((input, i) => makeBookmark(input, settings, now + i));
       if (items.length) {
         // 容量预检：超限时整体拒绝，避免「内存里加了、云端写失败」的静默丢数据
         const bytes = await estimateBytes({
-          ...stateRef.current,
-          bookmarks: [...items, ...stateRef.current.bookmarks],
+          ...controller.getSnapshot().state,
+          bookmarks: [...items, ...controller.getSnapshot().state.bookmarks],
         });
         if (bytes > SYNC_QUOTA) {
-          quotaDeny('同步空间不足：本次批量收藏会超出 100 KB 上限，请先导出备份并清理书签');
+          controller.quotaDeny();
           return -1;
         }
         commit((prev) => ({ ...prev, bookmarks: [...items, ...prev.bookmarks] }));
       }
       return items.length;
     },
-    [commit, quotaDeny],
+    [commit, controller],
   );
 
   const updateBookmark = useCallback(
@@ -391,35 +107,8 @@ export function useBookmarkStore() {
   );
 
   /* ------------------------- 回收站 ------------------------- */
-  /** 还原回收站中的书签 */
-  const restoreBookmarks = useCallback(
-    (ids: string[]) => {
-      const set = new Set(ids);
-      commit((prev) => ({
-        ...prev,
-        bookmarks: prev.bookmarks.map((b) => {
-          if (!set.has(b.id) || !b.deletedAt) return b;
-          const next = { ...b, updatedAt: Date.now() };
-          delete next.deletedAt;
-          return next;
-        }),
-      }));
-    },
-    [commit],
-  );
-
-  /** 彻底删除（不可恢复，用于回收站的「永久删除」） */
-  const purgeBookmarks = useCallback(
-    (ids: string[]) => {
-      const set = new Set(ids);
-      commit((prev) => ({ ...prev, bookmarks: prev.bookmarks.filter((b) => !set.has(b.id)) }));
-    },
-    [commit],
-  );
-
-  /** 清空回收站 */
-  const emptyTrash = useCallback(() => {
-    commit((prev) => ({ ...prev, bookmarks: prev.bookmarks.filter((b) => !b.deletedAt) }));
+  const changeTrash = useCallback((ids: string[], unlocked: ReadonlySet<string>, purge: boolean) => {
+    commit(prev => updateTrash(prev, unlocked, ids, purge));
   }, [commit]);
 
   /** 批量改分组：只改归属，保持顺序 */
@@ -454,63 +143,24 @@ export function useBookmarkStore() {
     [commit],
   );
 
-  /** 批量改备注 */
-  const bulkSetDescription = useCallback(
-    (ids: string[], description: string) => {
-      const set = new Set(ids);
-      commit((prev) => ({
-        ...prev,
-        bookmarks: prev.bookmarks.map((b) =>
-          set.has(b.id) ? { ...b, description: description.trim(), updatedAt: Date.now() } : b,
-        ),
-      }));
-    },
-    [commit],
-  );
-
-  /** 批量替换网址前缀（如把 http:// 换成 https://，或迁移域名） */
-  const bulkReplaceUrl = useCallback(
-    (ids: string[], from: string, to: string) => {
-      const needle = from.trim();
-      if (!needle) return;
-      const set = new Set(ids);
-      commit((prev) => ({
-        ...prev,
-        bookmarks: prev.bookmarks.map((b) => {
-          if (!set.has(b.id) || !b.url.startsWith(needle)) return b;
-          return { ...b, url: to.trim() + b.url.slice(needle.length), updatedAt: Date.now() };
-        }),
-      }));
-    },
-    [commit],
-  );
-
-  /** 批量按规则重命名标题：替换子串 / 加前缀 / 加后缀 */
-  const bulkRename = useCallback(
-    (ids: string[], find: string, replace: string, prefix: string, suffix: string) => {
-      const set = new Set(ids);
-      commit((prev) => ({
-        ...prev,
-        bookmarks: prev.bookmarks.map((b) => {
-          if (!set.has(b.id)) return b;
-          let title = find ? b.title.split(find).join(replace) : b.title;
-          title = `${prefix}${title}${suffix}`;
-          return { ...title ? { ...b, title, updatedAt: Date.now() } : b };
-        }),
-      }));
-    },
-    [commit],
-  );
+  const editBookmarks = useCallback((changes: BatchChange[]) => {
+    const { state, blocked } = controller.getSnapshot();
+    if (blocked || !changes.length) return false;
+    const bookmarks = applyBatch(state.bookmarks, changes, Date.now());
+    if (!bookmarks) return false;
+    commit(prev => ({ ...prev, bookmarks }));
+    return state;
+  }, [controller, commit]);
 
   /** 重命名标签；若目标标签已存在则等价于合并 */
   const renameTag = useCallback(
-    (from: string, to: string) => {
+    (from: string, to: string, allowed: ReadonlySet<string>) => {
       const name = to.trim();
       if (!name || name === from) return;
       commit((prev) => ({
         ...prev,
         bookmarks: prev.bookmarks.map((b) => {
-          if (!b.tags.includes(from)) return b;
+          if (!allowed.has(b.id) || !b.tags.includes(from)) return b;
           const tags = Array.from(new Set(b.tags.map((t) => (t === from ? name : t))));
           return { ...b, tags, updatedAt: Date.now() };
         }),
@@ -520,11 +170,11 @@ export function useBookmarkStore() {
   );
 
   const deleteTag = useCallback(
-    (tag: string) => {
+    (tag: string, allowed: ReadonlySet<string>) => {
       commit((prev) => ({
         ...prev,
         bookmarks: prev.bookmarks.map((b) =>
-          b.tags.includes(tag)
+          allowed.has(b.id) && b.tags.includes(tag)
             ? { ...b, tags: b.tags.filter((t) => t !== tag), updatedAt: Date.now() }
             : b,
         ),
@@ -639,7 +289,7 @@ export function useBookmarkStore() {
    */
   const moveGroup = useCallback(
     (id: string, parentId: string | null): boolean => {
-      const groups = stateRef.current.groups;
+      const groups = controller.getSnapshot().state.groups;
       const self = groups.find((g) => g.id === id);
       if (!self) return false;
       if (parentId === id) return false;
@@ -698,82 +348,39 @@ export function useBookmarkStore() {
   );
 
   /* --------------------------- 分层存储 --------------------------- */
-  /** 把符合条件的冷数据标记为归档（下沉 local，不占 sync 配额） */
-  const archiveColdBookmarks = useCallback((idleDays: number): number => {
-    if (idleDays <= 0) return 0;
-    const cutoff = Date.now() - idleDays * 24 * 60 * 60 * 1000;
-    let count = 0;
-    commit((prev) => ({
-      ...prev,
-      bookmarks: prev.bookmarks.map((b) => {
-        if (b.archived || b.deletedAt || b.pinned) return b;
-        const last = b.visitedAt || b.updatedAt || b.createdAt;
-        if (last > cutoff) return b;
-        count += 1;
-        return { ...b, archived: true };
-      }),
-      settings: { ...prev.settings, archive: { ...prev.settings.archive, lastRunAt: Date.now() } },
-    }));
-    return count;
+  const recordHealth = useCallback((results: LinkCheckResult[]) => {
+    commit(prev => {
+      const monitor = prev.settings.healthMonitor;
+      const deadIds = updateFailures(monitor.deadIds, results);
+      return { ...prev, settings: { ...prev.settings,
+        healthMonitor: { ...monitor, lastRunAt: Date.now(), deadIds },
+      } };
+    });
   }, [commit]);
 
-  /** 把所有归档书签取回云端（解除归档） */
-  const unarchiveAll = useCallback((): number => {
-    const count = stateRef.current.bookmarks.filter((b) => b.archived).length;
-    if (!count) return 0;
-    commit((prev) => ({
+  const changeArchive = useCallback((ids: string[], archive: boolean, unlocked: ReadonlySet<string>) => {
+    const { state, blocked } = controller.getSnapshot();
+    if (blocked) return;
+    const now = Date.now();
+    const selected = new Set(ids);
+    const config = state.settings.archive;
+    const targets = new Set(accessibleLibrary(state, unlocked).visibleBookmarks
+      .filter(b => selected.has(b.id) && (archive ? canArchive(b, config.idleDays, now) : b.archived))
+      .map(b => b.id));
+    if (!targets.size) return;
+    commit(prev => ({
       ...prev,
-      bookmarks: prev.bookmarks.map((b) => {
-        if (!b.archived) return b;
+      bookmarks: prev.bookmarks.map(b => {
+        if (!targets.has(b.id)) return b;
+        if (archive) return { ...b, archived: true };
         const next = { ...b };
         delete next.archived;
         return next;
       }),
+      settings: archive ? { ...prev.settings, archive: { ...config, lastRunAt: now } } : prev.settings,
     }));
-    return count;
-  }, [commit]);
-
-  /** 归档集合的本地落盘：由 committed state 驱动，避免读到未刷新的 stateRef。
-   *  saveState 内部也会写，但那里用的是传入快照；这里兜底保证任何 commit 后本地归档一致。 */
-  const archivedKey = useMemo(
-    () => state.bookmarks.filter((b) => b.archived).map((b) => `${b.id}:${b.updatedAt}`).join('|'),
-    [state.bookmarks],
-  );
-  useEffect(() => {
-    if (!ready) return;
-    void saveArchivedBookmarks(state.bookmarks.filter((b) => b.archived)).catch((err) => {
-      console.warn('写入本地归档失败', err);
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, archivedKey]);
-
-  /** 主动触发一次归档书签的本地落盘（供 UI 显式调用） */
-  const flushArchive = useCallback(async () => {
-    await saveArchivedBookmarks(stateRef.current.bookmarks.filter((b) => b.archived));
-  }, []);
-
-  /* --------------------------- 浏览器增量同步 --------------------------- */
-  const drainBrowserRef = useRef<() => void>(() => {});
-  const drainBrowserEvents = useCallback(async () => {
-    if (!stateRef.current.settings.browserSync.enabled) {
-      // 未开启时清空队列，避免堆积
-      await clearBrowserEvents();
-      return;
-    }
-    const events = await readBrowserEvents();
-    if (!events.length) return;
-    await clearBrowserEvents();
-    const result = mergeBrowserEvents(stateRef.current, events);
-    if (result.added || result.updated || result.removed) {
-      commit(() => result.state);
-    }
-  }, [commit]);
-  drainBrowserRef.current = () => { void drainBrowserEvents(); };
-
-  useEffect(() => {
-    if (ready) drainBrowserRef.current();
-    // 浏览器书签事件写入 local，onChanged 同样能感知（Handler 见下）
-  }, [ready]);
+    return { previous: state, count: targets.size };
+  }, [controller, commit]);
 
   /* --------------------------- 设置操作 --------------------------- */
   const setSetting = useCallback(
@@ -809,39 +416,36 @@ export function useBookmarkStore() {
   const setSort = useCallback((sort: SortMode) => setSetting('sort', sort), [setSetting]);
 
   /** 批量导入（覆盖当前数据，用于 JSON 导入） */
+  // 读取 Chrome 树期间可能收到同步更新，合并时以控制器最新快照为准。
+  const importBrowserTree = useCallback((tree: chrome.bookmarks.BookmarkTreeNode[]) => {
+    const { state, blocked } = controller.getSnapshot();
+    if (blocked) throw new Error('请先解决同步异常再导入');
+    const result = mergeBrowserTree(state, tree);
+    if (result.state !== state) commit(() => result.state);
+    return result.summary;
+  }, [controller, commit]);
+
   const importData = useCallback(
     (data: AppState) => {
       // 外部 JSON 可能来自旧版本，分组层级需要修复后才能安全渲染
-      commit(() => ({ ...data, groups: normalizeGroups(data.groups) }));
+      commit(() => validateState(data));
     },
     [commit],
   );
 
   return {
-    state,
-    ready,
-    sync,
-    conflictBackup,
-    dismissConflict: () => setConflictBackup(null),
-    restoreConflict: () => {
-      const backup = conflictBackup;
-      if (!backup) return;
-      commit(() => backup);
-      setConflictBackup(null);
-    },
+    ...view,
+    retry: controller.retry,
+    resolve: controller.resolve,
     addBookmark,
     addBookmarks,
     updateBookmark,
     deleteBookmark,
     deleteBookmarks,
-    restoreBookmarks,
-    purgeBookmarks,
-    emptyTrash,
+    changeTrash,
     moveBookmarksToGroup,
     addTagToBookmarks,
-    bulkSetDescription,
-    bulkReplaceUrl,
-    bulkRename,
+    editBookmarks,
     renameTag,
     deleteTag,
     togglePin,
@@ -858,9 +462,9 @@ export function useBookmarkStore() {
     setSetting,
     setPin,
     importData,
-    archiveColdBookmarks,
-    unarchiveAll,
-    flushArchive,
+    importBrowserTree,
+    changeArchive,
+    recordHealth,
     manifestVersion: chrome.runtime.getManifest().version,
   };
 }

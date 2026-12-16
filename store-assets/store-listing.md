@@ -22,22 +22,34 @@ Marknest · 书签管家
 核心功能
 
 • 侧边栏随手可用
-点击工具栏图标即在右侧展开侧边栏，与浏览器窗口等高，不打断当前浏览。支持浅色 / 深色 / 跟随系统三种主题。
+点击工具栏图标即在右侧展开侧边栏，与浏览器窗口等高，不打断当前浏览。支持浅色 / 深色 / 跟随系统三种主题。窄窗口可展开导航抽屉，在卡片右上角点「…」即可管理书签。
 
 • 分组与标签
 用分组和标签 Organize 书签，支持自定义分组颜色、拖动排序、置顶常用项。新建分组有统一的面板，可实时预览配色。
+
+• 侧栏浏览与切换
+可选择自动跳转并高亮、仅高亮或关闭自动定位。点击书签上的「已打开」即可切回已有标签页。支持紧凑模式，也可在本机记住上次浏览的分组和滚动位置。
 
 • 一键收藏当前标签页
 在「当前标签页」视图查看所有已打开的标签（可切换全部窗口 / 当前窗口），单条收藏或一键批量收藏，收藏时可指定分组或即时新建分组。
 
 • 搜索与筛选
-按标题、网址、标签、备注即时搜索；按分组、标签筛选；多种排序方式（手动、最近添加、访问次数、标题）。
+多个关键词可分别匹配标题、网址、标签和备注。支持置顶、未读、未打标签快捷筛选，可将常用搜索保存为智能文件夹。
+
+• 批量整理
+按住 Shift 连选，也可在筛选结果中反选。批量增删标签、移动书签，修改标题、网址前缀和备注前可预览变更。
 
 • 重复检测
-自动发现重复网址，帮你清理冗余收藏。
+按组审阅重复网址，预览合并后的标签、备注和访问次数。可只处理选中的重复组。
+
+• 书签健康与归档
+检查链接连通性，可取消或仅重试失败项。按最近活动日期预览长期未使用的书签，勾选后归档或取回。
 
 • 网站图标
 每条书签显示网站真实 logo（favicon），收藏标签页时自动保存，无需手动维护。
+
+• 本地备份与恢复
+在「数据与整理」中查看最近一次完整快照和未同步修改。同步数据损坏时暂停写入，确认后可恢复本地副本。设置 PIN 后，查看副本详情、导出完整 JSON 和恢复需验证 PIN。
 
 • 云同步，无需配置
 数据通过 Chrome 官方的 storage.sync 保存。只要在 Chrome 中登录 Google 账户并开启同步，书签就会自动同步到你所有的设备，并通过变更监听实时更新——没有后端、不需要注册账号、无需 OAuth 配置。顶部同步徽标随时显示同步状态。
@@ -67,8 +79,8 @@ Chrome 的同步存储有容量上限（总量约 100KB、单条约 8KB）。Mar
 
 | 权限 | 说明（英文版见下） |
 |---|---|
-| `storage` | 保存书签、分组和界面偏好，并通过 Chrome 官方同步机制在用户自己的设备间同步。 |
-| `tabs` | 读取当前已打开标签页的标题、网址和图标，用于「当前标签页」列表和一键收藏功能。 |
+| `storage` | 保存书签、分组和界面偏好，通过 Chrome 在用户自己的设备间同步，并在本机保存完整快照与未同步修改。 |
+| `tabs` | 读取当前已打开标签页的标题、网址和图标，用于识别和切换已打开的书签、侧栏定位当前页面、展示「当前标签页」列表和一键收藏。 |
 | `activeTab` | 在用户主动点击扩展时获取当前标签页信息，用于收藏操作。 |
 | `windows` | 在「全部窗口」模式下切换到其他窗口的标签时，聚焦目标窗口，使切换可见。 |
 | `contextMenus` | 在网页右键菜单中提供「收藏此页面」快捷入口。 |
@@ -78,7 +90,7 @@ Chrome 的同步存储有容量上限（总量约 100KB、单条约 8KB）。Mar
 
 ```
 storage   — Store bookmarks, groups and UI preferences, and sync them across the user's own devices via Chrome's built-in sync.
-tabs      — Read the titles, URLs and favicons of currently open tabs to power the "Open Tabs" view and one-click saving.
+tabs      — Read the titles, URLs and favicons of currently open tabs to highlight the active page’s bookmark in the side panel, display open tabs and support one-click saving.
 activeTab — Access the current tab only when the user explicitly activates the extension, for saving bookmarks.
 windows   — Focus the target browser window when switching to a tab in a different window, so the switch is visible.
 contextMenus — Provide a "Save this page" shortcut in the page context menu.
@@ -90,7 +102,7 @@ sidePanel — Host and display the extension's side panel interface.
 在「Privacy practices」中如实勾选 / 填写：
 
 - 是否收集个人身份信息：**否**
-- 是否收集浏览记录 / 网址：**是（有限）** —— 仅用户主动收藏的书签网址与标题，以及使用「当前标签页」功能时临时读取的已打开标签信息；全部仅存本地与用户自有 Google 同步空间，不发送给开发者。
+- 是否收集浏览记录 / 网址：**是（有限）** —— 主动收藏的书签网址与标题保存在本地与用户自有 Google 同步空间。侧栏自动定位临时读取当前网址，「当前标签页」列表临时读取已打开标签信息，两者均不保存浏览记录，不发送给开发者。
 - 第三方服务：**仅图标获取** —— 为显示网站图标，会加载站点 favicon.ico 与 Google s2 图标服务，详见隐私政策第 4 节。
 - 隐私政策 URL：`（填入你托管 privacy.html 后的公开链接）`
 

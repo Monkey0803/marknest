@@ -1,71 +1,110 @@
 import type { Bookmark } from '../types';
 
-/**
- * 书签健康检查：
- * - 静态统计（无标签 / 无备注）
- * - 死链检测：对 http(s) 书签发起受限并发请求，检测能否连通。
- *
- * 说明：扩展页面发起跨域请求受 CORS 限制，无法读取响应状态码，
- * 因此采用 `mode: 'no-cors'` —— 请求成功（opaque）视为可达，
- * 网络层失败（DNS 失败、断网、超时）视为不可达。结果为可达性参考，
- * 不能区分 404 与 200。
- */
-
 export interface LinkCheckResult {
   id: string;
   url: string;
   ok: boolean;
-  /** 失败原因（超时 / 无法连接） */
   error?: string;
 }
 
-function checkOne(url: string, timeoutMs = 8000): Promise<{ ok: boolean; error?: string }> {
+// 保留原有 8 秒单次请求上限。取消整轮时中断在途请求，不把取消计入失败。
+async function checkOne(url: string, signal: AbortSignal) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  return fetch(url, {
-    method: 'GET',
-    mode: 'no-cors',
-    redirect: 'follow',
-    signal: ctrl.signal,
-    credentials: 'omit',
-  })
-    .then(() => ({ ok: true }))
-    .catch((err: unknown) => ({
-      ok: false,
-      error: err instanceof Error && err.name === 'AbortError' ? '超时' : '无法连接',
-    }))
-    .finally(() => clearTimeout(timer));
+  const cancel = () => ctrl.abort();
+  signal.addEventListener('abort', cancel, { once: true });
+  const timer = setTimeout(cancel, 8000);
+  try {
+    const response = await fetch(url, {
+      method: 'GET', mode: 'no-cors', redirect: 'follow', signal: ctrl.signal,
+      credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store',
+    });
+    await response.body?.cancel().catch(() => {});
+    // 跨域 opaque 响应无法看到 HTTP 状态，只说明有响应。
+    if (response.status >= 400) return { ok: false, error: `HTTP ${response.status}` };
+    return { ok: true };
+  } catch {
+    signal.throwIfAborted();
+    return { ok: false, error: ctrl.signal.aborted ? '超时' : '无法连接' };
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', cancel);
+  }
 }
 
-/** 受限并发批量检测，通过 onProgress 汇报进度 */
+/** 只合并完全相同的网址请求，进度与结果仍按书签计数。 */
 export async function checkLinks(
   bookmarks: Bookmark[],
   onProgress: (done: number, total: number) => void,
-  concurrency = 6,
+  signal: AbortSignal,
 ): Promise<LinkCheckResult[]> {
-  const targets = bookmarks.filter((b) => /^https?:\/\//i.test(b.url));
-  const queue = [...targets];
+  signal.throwIfAborted();
+  const buckets = new Map<string, string[]>();
+  let total = 0;
+  for (const { id, url, deletedAt } of bookmarks) {
+    if (deletedAt || !/^https?:\/\//i.test(url)) continue;
+    const ids = buckets.get(url) ?? [];
+    ids.push(id);
+    buckets.set(url, ids);
+    total++;
+  }
+  const queue = buckets.entries();
   const results: LinkCheckResult[] = [];
-  let done = 0;
+  onProgress(0, total);
   const worker = async () => {
-    while (queue.length) {
-      const bm = queue.shift();
-      if (!bm) break;
-      const r = await checkOne(bm.url);
-      results.push({ id: bm.id, url: bm.url, ...r });
-      done += 1;
-      onProgress(done, targets.length);
+    for (const [url, ids] of queue) {
+      signal.throwIfAborted();
+      const result = await checkOne(url, signal);
+      signal.throwIfAborted();
+      for (const id of ids) results.push({ id, url, ...result });
+      onProgress(results.length, total);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(6, buckets.size) }, worker));
   return results;
 }
 
-/** 静态健康统计 */
+/** 忽略已改网址、已删除或已锁定的记录，不覆盖此次未检查的书签。 */
+export function currentResults(results: LinkCheckResult[], visible: Bookmark[]) {
+  const urls = new Map(visible.filter(b => !b.deletedAt).map(b => [b.id, b.url]));
+  return results.filter(r => urls.get(r.id) === r.url);
+}
+
+export function updateFailures(previous: string[], results: LinkCheckResult[]) {
+  const ids = new Set(previous);
+  for (const r of results) {
+    if (r.ok) ids.delete(r.id);
+    else ids.add(r.id);
+  }
+  return [...ids];
+}
+
+export function lastActivity(b: Bookmark) {
+  return Math.max(b.visitedAt || 0, b.updatedAt || 0, b.createdAt || 0);
+}
+
+export function canArchive(b: Bookmark, days: number, now: number) {
+  const last = lastActivity(b);
+  return days > 0 && last > 0 && last <= now - days * 86400000 &&
+    !b.archived && !b.deletedAt && !b.pinned && !b.readLater;
+}
+
 export function healthStats(bookmarks: Bookmark[]) {
   return {
     total: bookmarks.length,
     noTags: bookmarks.filter((b) => b.tags.length === 0).length,
     noDesc: bookmarks.filter((b) => !b.description.trim()).length,
   };
+}
+
+/** 本次编辑改变了网址或移入回收站时，旧网址的检测结果不再适用。 */
+export function pruneFailures(before: Bookmark[], after: Bookmark[], ids: string[]) {
+  if (!ids.length || before === after) return ids;
+  const pending = new Set(ids);
+  const old = new Map(before.filter(b => pending.has(b.id)).map(b => [b.id, b.url]));
+  for (const b of after) {
+    if (pending.has(b.id) && !b.deletedAt && (!old.has(b.id) || old.get(b.id) === b.url)) {
+      pending.delete(b.id);
+    }
+  }
+  return pending.size ? ids.filter(id => !pending.has(id)) : ids;
 }

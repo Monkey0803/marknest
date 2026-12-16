@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { IconCheck } from './Icons';
-import { PALETTE } from './GroupCreateForm';
+import { PALETTE } from '../lib/palette';
 
 interface Props {
   color: string;
