@@ -121,6 +121,8 @@ export class SyncController {
       if (pending && cloud.revision === this.revision && latest.some(b => b.id === pending.id)) {
         if (this.view.blocked) {
           this.publish({ blocked: false, ready: true, backups: latest, sync: this.status('local', '本地修改待同步') });
+          // 暂停时已取消定时上传。基线与草稿均核对通过后，沿用当前同步锁继续提交。
+          await this.flushLocked();
         }
         return;
       }
@@ -204,7 +206,9 @@ export class SyncController {
     else this.publish({ sync: this.status('synced', '已提交到 Chrome 同步存储') });
   }
 
-  private flush = () => navigator.locks.request('mn:sync', async () => {
+  private flush = () => navigator.locks.request('mn:sync', this.flushLocked);
+
+  private flushLocked = async () => {
     const draft = this.draft;
     if (!draft || this.view.blocked || !(await this.disk) || draft !== this.draft) return;
     this.publish({ sync: this.status('syncing', '正在同步本地修改') });
@@ -218,7 +222,7 @@ export class SyncController {
       else if (this.revision !== draft.revision) this.fail('backup', true, error);
       else this.fail(/quota/i.test(String(error)) ? 'quota' : 'write', false, error);
     }
-  });
+  };
 
   quotaDeny = () => this.fail('quota', false);
 

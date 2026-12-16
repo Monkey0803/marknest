@@ -13,6 +13,7 @@ export function accessibleLibrary(state: AppState, unlocked: ReadonlySet<string>
   const accessible = state.bookmarks.filter(b => !b.groupId || !lockedGroupIds.has(b.groupId));
   return {
     lockedGroupIds,
+    visibleGroups: state.groups.filter(g => !lockedGroupIds.has(g.id)),
     visibleBookmarks: accessible.filter(b => !b.deletedAt),
     trash: accessible.filter(b => b.deletedAt).sort((a, b) => b.deletedAt! - a.deletedAt!),
   };

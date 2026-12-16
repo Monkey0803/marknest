@@ -45,21 +45,22 @@ export async function preserveLocalData(cloud: CloudState, previous?: Backup) {
   const state = cloud.state;
   if (previous?.revision === cloud.revision) {
     cloud.state = previous.state;
-  } else if (previous) {
-    const icons = new Map(previous.state.bookmarks.map(b => [b.id, b]));
-    state.bookmarks = state.bookmarks.map(b => {
-      const local = icons.get(b.id);
-      return !b.favicon && local?.url === b.url && local.favicon ? { ...b, favicon: local.favicon } : b;
-    });
-  } else {
-    const legacy = (await chrome.storage.local.get(ARCHIVE))[ARCHIVE];
-    if (Array.isArray(legacy) && legacy.length) {
-      if (cloud.empty) throw new Error('未找到云端数据，已保留旧版归档');
-      const ids = new Set(state.bookmarks.map(b => b.id));
-      state.bookmarks = state.bookmarks.concat(legacy.filter(b => b.archived && !ids.has(b.id)));
-      validateState(state);
-    }
+    return;
   }
+  let localBookmarks = previous?.state.bookmarks;
+  if (!localBookmarks) {
+    const legacy = (await chrome.storage.local.get(ARCHIVE))[ARCHIVE];
+    if (!Array.isArray(legacy) || !legacy.length) return;
+    if (cloud.empty) throw new Error('未找到云端数据，已保留旧版归档');
+    localBookmarks = validateState({ ...state, bookmarks: legacy }).bookmarks.filter(b => b.archived);
+    const ids = new Set(state.bookmarks.map(b => b.id));
+    state.bookmarks = state.bookmarks.concat(localBookmarks.filter(b => !ids.has(b.id)));
+  }
+  const icons = new Map(localBookmarks.map(b => [b.id, b]));
+  state.bookmarks = state.bookmarks.map(b => {
+    const local = icons.get(b.id);
+    return !b.favicon && local?.url === b.url && local.favicon ? { ...b, favicon: local.favicon } : b;
+  });
 }
 
 export async function saveComplete(cloud: CloudState): Promise<Backup> {

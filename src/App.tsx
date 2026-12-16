@@ -161,7 +161,7 @@ function Library({ store }: { store: BookmarkStore }) {
   const [unlockedGroups, setUnlockedGroups] = useState<Set<string>>(new Set());
 
   const { bookmarks: allBookmarks, groups: allGroups, settings } = store.state;
-  const { lockedGroupIds, visibleBookmarks, trash } = useMemo(
+  const { lockedGroupIds, visibleGroups, visibleBookmarks, trash } = useMemo(
     () => accessibleLibrary(store.state, unlockedGroups), [store.state, unlockedGroups],
   );
   const findPage = useMemo(() => createPageLookup(visibleBookmarks), [visibleBookmarks]);
@@ -1901,7 +1901,8 @@ function Library({ store }: { store: BookmarkStore }) {
               />
             </div>
           ) : (
-            <BookmarkList compact={settings.compact} items={filtered} view={settings.view} dragId={draggingId} request={scrollRequest}>
+            <BookmarkList compact={settings.compact} items={filtered} view={settings.view} dragId={draggingId}
+              query={deferredQuery} request={scrollRequest}>
               {(bm) => (
                 <BookmarkRow
                   key={bm.id}
@@ -1998,7 +1999,7 @@ function Library({ store }: { store: BookmarkStore }) {
       />
       <GroupDialog
         open={panel === 'groups'}
-        groups={groups.filter(g => !lockedGroupIds.has(g.id))}
+        groups={visibleGroups}
         counts={groupCounts}
         onClose={() => setPanel(null)}
         onRequestCreate={(parentId) => requestCreateGroup(undefined, parentId)}
@@ -2056,6 +2057,7 @@ function Library({ store }: { store: BookmarkStore }) {
       )}
       <DataDialog
         recovery={store}
+        visibleGroups={visibleGroups}
         open={panel === 'data'}
         state={store.state}
         visibleBookmarks={visibleBookmarks}

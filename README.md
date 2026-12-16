@@ -1,5 +1,7 @@
 # Marknest · 书签管家
 
+[v1.6.0 更新说明与升级指南](docs/releases/v1.6.0.md)
+
 [![GitHub release](https://img.shields.io/github/v/release/Monkey0803/marknest)](https://github.com/Monkey0803/marknest/releases/latest)
 [![Chrome MV3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285f4)](https://developer.chrome.com/docs/extensions/develop/migrate)
 
@@ -59,15 +61,15 @@
 
 ### 方式一：下载即用（推荐，无需 Node.js）
 
-1. 打开 [Releases](https://github.com/Monkey0803/marknest/releases/latest)，下载 **`marknest-v1.5.0.zip`**。
-2. 解压，得到一个 `marknest-v1.5.0` 文件夹——**打开后应能直接看到 `manifest.json`**（不是它里面的 `assets` 子目录）。
+1. 打开 [Releases](https://github.com/Monkey0803/marknest/releases/latest)，下载对应版本的扩展压缩包（例如 `marknest-v1.6.0.zip`）。
+2. 将扩展解压到固定目录，打开后应能直接看到 `manifest.json`。
 3. Chrome 地址栏输入 `chrome://extensions`，打开右上角的「**开发者模式**」。
 4. 点击「**加载已解压的扩展程序**」，选择第 2 步解压出的那个文件夹。
 5. 浏览器工具栏出现 Marknest 图标（赤陶色书签），**点击图标即在右侧展开书签侧边栏**。侧边栏高度自动等于浏览器内容区高度，宽度可通过拖动左边缘调整（初始 400px）。
 
 > Chrome 只能加载**文件夹**、不能直接加载 zip，所以必须先解压。个别解压工具会多套一层目录，请一路选到能看到 `manifest.json` 的那一层。
 
-> **更新到新版本**：下载新包解压后覆盖原文件夹，回到 `chrome://extensions` 点一次该扩展的刷新图标即可。书签数据存放在 `chrome.storage.sync`，覆盖文件不会丢失，无需重新导入。
+> **更新到新版本**时，建议先在「数据与整理」导出完整 JSON 备份并妥善保管。关闭侧栏和管理页，将新包解压至原扩展目录，再到 `chrome://extensions` 重新加载并确认版本。请保留原有扩展和浏览器配置，避免卸载时丢失本机快照或未同步修改。
 
 ### 方式二：从源码构建
 
@@ -186,9 +188,19 @@ npm run verify        # 类型检查、单元测试、构建打包和浏览器�
 - [浅色侧栏](http://127.0.0.1:8899/dev-preview/preview.html) · [深色侧栏](http://127.0.0.1:8899/dev-preview/preview-dark.html) · [独立大窗口](http://127.0.0.1:8899/dev-preview/options.html)
 - [当前标签页](http://127.0.0.1:8899/dev-preview/preview.html?view=tabs) · [设置](http://127.0.0.1:8899/dev-preview/preview.html?settings=1)
 
-浏览器测试用 Playwright 驱动本机 Chrome。扩展用例在临时用户配置中加载 `dist/`，创建测试书签并检查导入、刷新恢复和增量同步，不会修改日常使用的浏览器配置。
+浏览器测试用 Playwright 驱动本机 Chrome。扩展用例在临时用户配置中加载 `dist/`，不会修改日常使用的浏览器配置。
 
-发布包生成在 `artifacts/marknest-v<版本号>.zip`，解压后可直接加载。打包脚本检查版本、侧栏和大窗口入口、后台脚本、图标、静态资源及压缩包文件列表，确保 `manifest.json` 位于根目录。
+- `tests/fixtures/v1.5.0.json` 是用 v1.5.0 的 `saveState` 写出的模拟数据，用于检查旧版归档、私密分组和回收站在升级后能否恢复。
+- 扩展测试覆盖导入、增量同步、私密导出、同步配额耗尽、重新打开后恢复草稿、完整快照恢复和双窗口冲突。离线测试使用同一配置下的 Chrome 存储，跨设备同步仍需登录测试账号单独验收。
+- 预览测试用 1,000、5,000、10,000 条模拟书签测量首屏、滚动至末尾、搜索和 JS 堆占用。耗时仅供同环境对比，模拟数据量不代表 Chrome 同步容量。
+
+发布包和同名的 `.sha256` 校验文件生成在 `artifacts/`。打包时核对项目、锁文件和扩展清单的版本，并逐个比较压缩包内的文件与 `dist/`。GitHub Actions 在标签构建时还会检查标签是否与版本号一致。
+
+在 macOS 上，将两个文件放在同一目录，在该目录执行以下命令即可核对下载的 v1.6.0 安装包。
+
+```bash
+shasum -a 256 -c marknest-v1.6.0.zip.sha256
+```
 
 ---
 

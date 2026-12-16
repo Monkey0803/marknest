@@ -30,6 +30,7 @@ interface Props {
   state: AppState;
   /** 面向用户的可见书签（已排除回收站软删项与未解锁私密分组），用于检测/健康统计/导出 */
   visibleBookmarks: Bookmark[];
+  visibleGroups: AppState['groups'];
   /** 重复书签的冗余条数 */
   duplicateCount: number;
   /** 重复组数 */
@@ -51,7 +52,7 @@ interface Props {
 }
 
 export default function DataDialog({
-  recovery, open, state, visibleBookmarks, duplicateCount, duplicateGroupCount, onClose, onImportJson, onImportHtml,
+  recovery, open, state, visibleBookmarks, visibleGroups, duplicateCount, duplicateGroupCount, onClose, onImportJson, onImportHtml,
   onOpenDedupe, onImportBrowser, onDeleteBookmarks, onApplyTemplate,
   focusHealth, onHealthResult,
 }: Props) {
@@ -127,7 +128,7 @@ export default function DataDialog({
 
   const doExportHtml = () => {
     const stamp = new Date().toISOString().slice(0, 10);
-    downloadFile(exportToHtml(visibleBookmarks, state.groups), `marknest-${stamp}.html`, 'text/html');
+    downloadFile(exportToHtml(visibleBookmarks, visibleGroups), `marknest-${stamp}.html`, 'text/html');
     setMessage('已导出 HTML 书签文件');
   };
 

@@ -1,0 +1,67 @@
+{
+  "sync": {
+    "mn:bg:0": "H4sIAAAAAAAAE82RMWvDMBCF/8ubRR3Z0IK2QJdsJWvIoEgX50C1hXQ2lJL/XmTq1BDqjo0WnXh3j/ueDp9gD4PTBgrCEggGe7LengJBYUgBBheRmE1VBWqt+3gSylKVAU/ZJY7CfQcDKLSpH+KuGLZ1MbRthjmUG0eFsx3Zza0ukRXyW4HRL8+b21EYov9FGTnztzK/8lRG7jryMGcbMin0yVOaBJvchcebdFUzr17wviUerdBO6H0VWf+BrP8fWa8g1wvkVwok5Fdx68f/4foOt6w8od2Z/wTRLILYzuNrSTSPn0SzTELSQNfjFzYJnUPcAwAA",
+    "mn:grp:0": "H4sIAAAAAAAAE53PMQvCMBQE4P9yrm9oqlbIJoLoVlzFITZPDbwmJaYu4n8XKaZOgt5+fHf7O7xpGRp1dDeTeBdCAsFZaJwLEEK0HKELQmci+7S10L4XIXRDAzrFnglNkBChMVHldDavQGgim8R2maDVoipyHpTVjbOW/erixGZVjar6VIc9WT0Zuf7L1v1RXLMO8lLebjm65Ze3v7uHJ/xBjptmAQAA",
+    "mn:settings": {
+      "theme": "dark",
+      "view": "list",
+      "sort": "manual",
+      "lastSyncedAt": 1760000000000,
+      "installedAt": 1760000000000,
+      "stripTracking": true,
+      "browserSync": {
+        "enabled": false,
+        "lastSyncedAt": 0,
+        "syncFolders": true,
+        "syncRemovals": true,
+        "folderMap": {}
+      },
+      "smartFolders": [],
+      "autoTagRules": [],
+      "healthMonitor": {
+        "enabled": false,
+        "intervalHours": 24,
+        "lastRunAt": 0,
+        "deadIds": []
+      },
+      "archive": {
+        "idleDays": 0,
+        "lastRunAt": 0
+      },
+      "shortcuts": {},
+      "searchHistory": [],
+      "pinHash": "33b423eecc430bc3"
+    },
+    "mn:meta": {
+      "version": 3,
+      "format": 3,
+      "bmGroups": 1,
+      "grpChunks": 1,
+      "updatedAt": 1760000000000,
+      "deviceId": "c1001e48-8149-46c1-9a8b-7c25f8b06a02",
+      "themeMigrated": true
+    }
+  },
+  "local": {
+    "mn:archive": [
+      {
+        "id": "b3",
+        "title": "Archived",
+        "url": "https://legacy.test/3",
+        "description": "",
+        "groupId": "g2",
+        "tags": [
+          "tag"
+        ],
+        "favicon": "https://legacy.test/icon.png",
+        "createdAt": 1760000000000,
+        "updatedAt": 1760000000000,
+        "visitedAt": 0,
+        "visits": 0,
+        "pinned": false,
+        "order": 3,
+        "archived": true
+      }
+    ]
+  }
+}

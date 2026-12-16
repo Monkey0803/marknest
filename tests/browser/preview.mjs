@@ -129,3 +129,55 @@ test('changes reach sync storage and a complete local snapshot', async t => {
   await page.reload();
   await page.locator('.bm--list').first().waitFor();
 });
+
+// Exercise rendering independently of Chrome sync's quota. Only the preview fixture changes.
+for (const size of [1000, 5000, 10000]) {
+  test('large library search and virtual scrolling with ' + size + ' bookmarks', async t => {
+    const page = await browser.newPage({ viewport: { width: 360, height: 640 } });
+    t.after(() => page.close());
+    await page.route('**/dev-preview/fixtures.js', route => route.fulfill({
+      contentType: 'text/javascript',
+      body: `
+        export * from './fixtures.js?original';
+        import { sampleLibrary as original } from './fixtures.js?original';
+        export function sampleLibrary(dark) {
+          const data = original(dark);
+          const base = data['mn:bm:0'][0];
+          data['mn:bm:0'] = Array.from({ length: ${size} }, (_, i) => ({
+            ...base, id: 'item' + i, order: i, url: 'https://large.test/' + i,
+            title: '书签编号' + i + '号', groupId: null,
+          }));
+          return data;
+        }
+      `,
+    }));
+    const session = await page.context().newCDPSession(page);
+    const started = performance.now();
+    await page.goto(server.origin + '/dev-preview/preview.html');
+    const first = page.locator('[data-bm-id=item0]');
+    await first.waitFor();
+    const loaded = performance.now();
+    const list = page.locator('.bookmark-list');
+    const last = page.locator('[data-bm-id=item' + (size - 1) + ']');
+    const rendered = await list.locator('.bm').count();
+    assert(rendered > 0 && rendered < 80);
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await last.waitFor();
+    await first.waitFor({ state: 'detached' });
+    const scrolled = performance.now();
+    const search = page.getByLabel('搜索书签', { exact: true });
+    await search.fill('书签编号 0');
+    await first.waitFor();
+    assert(await list.locator('.bm').count() > 1);
+    assert.equal(await list.evaluate(el => el.scrollTop), 0);
+    const searched = performance.now();
+    const { usedSize } = await session.send('Runtime.getHeapUsage');
+    await search.fill('书签编号' + (size - 1) + '号');
+    await last.waitFor();
+    assert.equal(await list.locator('.bm').count(), 1);
+    t.diagnostic('first render ' + Math.round(loaded - started) + ' ms, ' +
+      'scroll to end ' + Math.round(scrolled - loaded) + ' ms, ' +
+      'search ' + Math.round(searched - scrolled) + ' ms, ' +
+      'JS heap ' + (usedSize / 1048576).toFixed(1) + ' MiB, cards ' + rendered);
+  });
+}

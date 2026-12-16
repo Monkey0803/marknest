@@ -26,5 +26,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: marknest-package
-          path: artifacts/marknest-v*.zip
+          path: |
+            artifacts/marknest-v*.zip
+            artifacts/marknest-v*.zip.sha256
           if-no-files-found: error

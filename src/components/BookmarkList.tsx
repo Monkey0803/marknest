@@ -4,6 +4,7 @@ import type { Bookmark, ViewMode } from '../types';
 
 interface Props {
   items: Bookmark[];
+  query: string;
   compact: boolean;
   view: ViewMode;
   dragId: string | null;
@@ -12,7 +13,7 @@ interface Props {
 }
 
 /** 按整行测量，卡片高度随备注、标签展开和窗口宽度变化。 */
-export default function BookmarkList({ items, compact, view, dragId, request, children }: Props) {
+export default function BookmarkList({ items, query, compact, view, dragId, request, children }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const measured = useRef({ width: 0, columns: 1, gap: 7 });
   const anchor = useRef<number | null>(null);
@@ -73,7 +74,20 @@ export default function BookmarkList({ items, compact, view, dragId, request, ch
   // 先按索引挂载目标，再根据真实行高校准。用户接管滚动时立即停止校准。
   const handled = useRef<Props['request']>(null);
   const aligning = useRef(false);
+  const previousQuery = useRef(query);
   useLayoutEffect(() => {
+    // 新查询从第一条结果开始。清空查询时仍允许手动定位请求接管滚动。
+    if (previousQuery.current !== query) {
+      previousQuery.current = query;
+      if (query) {
+        aligning.current = false;
+        handled.current = request;
+        anchor.current = null;
+        if (large) rows.scrollToOffset(0);
+        else root.current!.scrollTop = 0;
+        return;
+      }
+    }
     if (!request || (handled.current === request && !aligning.current)) return;
     const node = root.current!;
     const selector = `[data-bm-id="${CSS.escape(request.id)}"]`;
@@ -122,7 +136,7 @@ export default function BookmarkList({ items, compact, view, dragId, request, ch
     node.addEventListener('wheel', stop, { passive: true });
     node.addEventListener('pointerdown', stop);
     return cleanup;
-  }, [request, positions, width, columns, rows, items, large]);
+  }, [query, request, positions, width, columns, rows, items, large]);
 
   return (
     <div ref={root} className={`bookmark-list ${view === 'grid' ? 'bookmark-list--grid' : ''}`}>

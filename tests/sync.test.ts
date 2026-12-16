@@ -234,8 +234,9 @@ it('retains the previous complete backup when local draft storage is full', asyn
   expect(local.data['mn:complete']).toEqual(before);
   expect(sync.set).toHaveBeenCalledTimes(1);
   await c.retry();
-  expect(c.getSnapshot().sync.phase).toBe('local');
-  expect((await readBackups()).filter(isDraft)).toHaveLength(1);
+  expect(c.getSnapshot().sync.phase).toBe('synced');
+  expect((await readBackups()).filter(isDraft)).toHaveLength(0);
+  expect((await loadState()).state.groups).toEqual([]);
 });
 
 it('does not lose a newer edit while an older upload is finishing', async () => {
@@ -335,4 +336,47 @@ it('commits folder mapping cleanup before acknowledging the browser queue', asyn
   await consumeQueues(state, async next => { saved = next; });
   expect(saved.settings.browserSync.folderMap).toEqual({});
   expect(local.data['mn:browser-events']).toBeUndefined();
+});
+
+it('preserves the v1.5.0 archive and private subtree through the first write and restart', async () => {
+  const { default: fixture } = await import('./fixtures/v1.5.0.json');
+  Object.assign(sync.data, structuredClone(fixture.sync));
+  Object.assign(local.data, structuredClone(fixture.local));
+  const controller = start();
+  await idle();
+  expect(sync.set).not.toHaveBeenCalled();
+  const before = controller.getSnapshot().state;
+  expect(before.bookmarks.find(b => b.id === 'b3')).toEqual(fixture.local['mn:archive'][0]);
+  expect(before.settings).toMatchObject(fixture.sync['mn:settings']);
+  expect(accessibleLibrary(before, new Set()).lockedGroupIds).toEqual(new Set(['g0', 'g1']));
+  controller.commit(s => ({ ...s, settings: { ...s.settings, compact: true } }));
+  await controller.retry();
+  stops.pop()!();
+  const reopened = start();
+  await idle();
+  const after = reopened.getSnapshot().state;
+  expect(after.bookmarks).toEqual(before.bookmarks);
+  expect(after.groups).toEqual(before.groups);
+  expect(after.settings).toMatchObject({ ...before.settings, compact: true, lastSyncedAt: expect.any(Number) });
+  expect(sync.data['mn:meta'].checksum).toHaveLength(64);
+});
+
+it('retries an interrupted upload without overwriting a newer remote revision', async () => {
+  const initial = await seed();
+  const controller = start();
+  await idle();
+  controller.commit(s => ({ ...s, settings: { ...s.settings, compact: true } }));
+  sync.set.mockRejectedValueOnce(Error('offline'));
+  await controller.retry();
+  expect(controller.getSnapshot().sync.issue).toBe('write');
+  const remote = await saveState({ ...initial.state, bookmarks: initial.state.bookmarks.slice(1) }, initial.revision);
+  await controller.retry();
+  expect(controller.getSnapshot().sync.issue).toBe('conflict');
+  expect((await loadState()).revision).toEqual(remote.revision);
+  const draft = controller.getSnapshot().backups.find(isDraft)!;
+  expect(draft.state.settings.compact).toBe(true);
+  expect(draft.state.bookmarks).toHaveLength(4);
+  await controller.resolve(draft);
+  expect((await loadState()).state.settings.compact).toBe(true);
+  expect(controller.getSnapshot().sync.phase).toBe('synced');
 });
