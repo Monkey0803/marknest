@@ -16,7 +16,7 @@
   <a href="#installation">Installation</a> ·
   <a href="#features">Features</a> ·
   <a href="#user-guide">User guide</a> ·
-  <a href="docs/releases/v2.1.0.md">Release notes and upgrade guide (Chinese)</a>
+  <a href="docs/releases/v2.2.0.md">Release notes and upgrade guide (Chinese)</a>
 </p>
 
 ![Marknest shows your bookmarks alongside the page you’re browsing](store-assets/out/01-bookmarks.png)
@@ -27,6 +27,7 @@
 | --- | --- |
 | Save a page | Start with the current title and URL, right-click a link to save it, or bookmark several tabs at once. |
 | Find your place | Switch tabs to highlight the matching bookmark in its group. Select 已打开 to return to an open tab. |
+| Review bookmarks | Open the workspace in a separate tab to browse groups, preview notes and move bookmarks without leaving the list. |
 | Organize a large collection | Drag groups into a hierarchy, edit tags, titles and notes in bulk, and preview duplicates before merging. |
 | Reuse a search | Combine domains, groups, tags, dates and reading status, then save the query as a smart folder. |
 | Choose where to keep your data | Use Chrome sync by default, or keep a large library on your device and transfer encrypted copies manually via WebDAV. |
@@ -34,13 +35,13 @@
 
 ## Installation
 
-1. Download the extension ZIP (for example, `marknest-v2.1.0.zip`) from [GitHub Releases](https://github.com/Monkey0803/marknest/releases/latest). Skip the **Source code** archives.
+1. Download the extension ZIP (for example, `marknest-v2.2.0.zip`) from [GitHub Releases](https://github.com/Monkey0803/marknest/releases/latest). Skip the **Source code** archives.
 2. Extract it to a permanent location. Find the folder that directly contains `manifest.json`.
 3. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select that folder.
 
 Open Marknest from Chrome’s Extensions menu. **The extension interface is in Simplified Chinese.** To get started, save the current page (收藏当前页面) or preview your Chrome bookmarks (预览 Chrome 书签) for import.
 
-> **Back up your library before upgrading. Keep the existing extension installed.** Close the side panel and management tab, extract the new files over the old ones, then reload Marknest on the extensions page. Your storage mode stays the same. The first local write converts the library to the v2.1.0 format. Older versions cannot read it directly. Export a full backup before downgrading. [Upgrade guide in Chinese](docs/releases/v2.1.0.md)
+> **Back up your library before upgrading. Keep the existing extension installed.** Close the side panel and management tab, extract the new files over the old ones, then reload Marknest on the extensions page. Your storage mode stays the same. Upgrading from v2.1.0 keeps the same data format. If you are upgrading from v2.0.0, the first local write converts the library to a format that v2.0.0 cannot read. Export a full backup before downgrading. [Upgrade guide in Chinese](docs/releases/v2.2.0.md)
 
 <details>
 <summary>Optional download verification on macOS</summary>
@@ -48,7 +49,7 @@ Open Marknest from Chrome’s Extensions menu. **The extension interface is in S
 Download the matching `.zip.sha256` file alongside the ZIP. From that directory, run the following command with your release filename and check for `OK` before extracting.
 
 ```bash
-shasum -a 256 -c marknest-v2.1.0.zip.sha256
+shasum -a 256 -c marknest-v2.2.0.zip.sha256
 ```
 
 </details>
@@ -64,6 +65,16 @@ shasum -a 256 -c marknest-v2.1.0.zip.sha256
 ## User guide
 
 Click **＋** to save the current page. To save several tabs, open 当前标签页, choose which windows to include, and select a destination group under 收藏到. Bulk saves skip existing URLs. For more space, click the expand icon at the top to manage bookmarks in a separate tab.
+
+### Management workspace (v2.2.0)
+
+![Group navigation, bookmark list and details in the management workspace](docs/images/workspace-v2.2.0.png)
+
+On wide screens, choose a group on the left and click a bookmark in the middle to preview notes, tags and visit history on the right. Use the arrow keys to browse, then double-click or press Enter to open a page. You can also edit, move, pin or save a bookmark for later from the details pane.
+
+Click 详情 in the toolbar to hide the pane. Marknest remembers your choice. With the pane hidden or in a narrow window, click a bookmark to open it or use its details button to preview it. The side panel still opens links with one click.
+
+Choose a theme and layout under 设置 → 外观与导航. To review backups or restore data, go to 设置 → 存储与备份 → 管理存储与备份.
 
 ### Search and shortcuts
 
@@ -94,9 +105,9 @@ Try `domain:github.com tag:dev unread` to find GitHub pages tagged `dev` that ar
 
 - Select ＋ 新建 next to 分组 to create a group, or open a group and choose ＋ 子分组 to nest one inside it. Drag a group onto another group to nest it, or onto the 分组 heading to move it to the top level. Deleting a group moves its contents up one level.
 - Drag bookmarks to reorder them or drop them onto a group. Shift-click to select a range, then move it, change tags or choose 编辑 to preview changes to notes, URL prefixes and titles.
-- Merge tag variants under 标签 → 管理. Set up domain and keyword rules under 设置 → 自动标签. Toggle tracking parameter removal under 设置 → 常规.
+- Merge tag variants under 标签 → 管理. Set up domain and keyword rules under 设置 → 自动标签. Toggle tracking parameter removal under 设置 → 外观与导航.
 - Open 数据与整理 → 智能去重 to review which entry to keep, along with its tags and notes. Merging moves redundant entries to the trash. You can undo up to 20 recent edits.
-- Open 整理与巡检 for group suggestions and inactive bookmarks. Use 设置 → 分层存储 to preview, archive or retrieve bookmarks. Health checks visit visible URLs. Review failures before deleting anything, as a network issue may be temporary.
+- Open 整理与巡检 for group suggestions and inactive bookmarks. Use 设置 → 闲置归档 to preview, archive or retrieve bookmarks. Health checks visit visible URLs. Review failures before deleting anything, as a network issue may be temporary.
 - Export a group as a standalone, read-only HTML page from group settings. Check the links before sharing the file.
 
 </details>

@@ -12,10 +12,12 @@ import {
   IconPlus, IconTrash, IconRefresh,
 } from './Icons';
 
-type Tab = 'general' | 'autotag' | 'browsersync' | 'health' | 'archive' | 'shortcuts' | 'privacy';
+type Tab = 'storage' | 'general' | 'autotag' | 'browsersync' | 'health' | 'archive' | 'shortcuts' | 'privacy';
 
 interface Props {
   open: boolean;
+  device: boolean;
+  onData: () => void;
   settings: Settings;
   groups: Group[];
   bookmarks: Bookmark[];
@@ -30,7 +32,7 @@ interface Props {
 }
 
 export default function SettingsDialog({
-  open, settings, groups, bookmarks, failureCount, onClose, onPatch,
+  open, device, onData, settings, groups, bookmarks, failureCount, onClose, onPatch,
   onArchive, onRunHealthCheck, onSetPin, onLoadBrowserFolders,
 }: Props) {
   const modalRef = useRef<HTMLDivElement>(null);
@@ -44,13 +46,13 @@ export default function SettingsDialog({
 
   // 打开设置时按需加载浏览器文件夹，供映射配置使用；失败只在本区提示，不影响其它设置
   useEffect(() => {
-    if (!open) return;
+    if (!open || tab !== 'browsersync') return;
     let alive = true;
     onLoadBrowserFolders()
       .then((list) => { if (alive) { setBrowserFolders(list); setFolderLoadError(''); } })
       .catch(() => { if (alive) setFolderLoadError('无法读取浏览器书签，请确认已授予「书签」权限'); });
     return () => { alive = false; };
-  }, [open, onLoadBrowserFolders]);
+  }, [open, tab, onLoadBrowserFolders]);
 
   if (!open) return null;
 
@@ -70,14 +72,15 @@ export default function SettingsDialog({
     setNewRule({ ...newRule, pattern: '', tags: '' });
   };
 
-  const tabs: { id: Tab; label: string; icon?: ReactNode }[] = [
-    { id: 'general', label: '常规', icon: <IconSliders size={13} /> },
-    { id: 'autotag', label: '自动标签', icon: <IconWand size={13} /> },
-    { id: 'browsersync', label: '浏览器同步', icon: <IconTabs size={13} /> },
-    { id: 'health', label: '死链巡检', icon: <IconAlert size={13} /> },
-    { id: 'archive', label: '分层存储', icon: <IconArchive size={13} /> },
-    { id: 'shortcuts', label: '快捷键', icon: <IconKeyboard size={13} /> },
-    { id: 'privacy', label: '私密', icon: <IconLock size={13} /> },
+  const tabs: { id: Tab; label: string; section?: string; icon: ReactNode }[] = [
+    { id: 'general', section: '使用偏好', label: '外观与导航', icon: <IconSliders size={14} /> },
+    { id: 'shortcuts', label: '快捷键', icon: <IconKeyboard size={14} /> },
+    { id: 'autotag', section: '自动整理', label: '自动标签', icon: <IconWand size={14} /> },
+    { id: 'health', label: '死链巡检', icon: <IconAlert size={14} /> },
+    { id: 'archive', label: '闲置归档', icon: <IconArchive size={14} /> },
+    { id: 'storage', section: '数据与隐私', label: '存储与备份', icon: <IconArchive size={14} /> },
+    { id: 'browsersync', label: '浏览器同步', icon: <IconTabs size={14} /> },
+    { id: 'privacy', label: '私密分组', icon: <IconLock size={14} /> },
   ];
 
   return (
@@ -102,7 +105,7 @@ export default function SettingsDialog({
               e.currentTarget.querySelectorAll('button')[index].focus();
             }}>
             {tabs.map((t) => (
-              <button key={t.id} className={`settings-nav__item ${tab === t.id ? 'is-active' : ''}`} onClick={() => setTab(t.id)}
+              <button key={t.id} data-section={t.section} className={`settings-nav__item ${tab === t.id ? 'is-active' : ''}`} onClick={() => setTab(t.id)}
                 id={`settings-${t.id}`} role="tab" aria-selected={tab === t.id}
                 tabIndex={tab === t.id ? 0 : -1} aria-controls="settings-panel">
                 {t.icon}{t.label}
@@ -110,9 +113,33 @@ export default function SettingsDialog({
             ))}
           </nav>
           <div key={tab} className="settings-body" role="tabpanel" id="settings-panel" aria-labelledby={`settings-${tab}`}>
+            {tab === 'storage' && <>
+              <h3>存储与备份</h3>
+              <div className="storage-summary">
+                <strong>{device ? '仅本机 · IndexedDB' : 'Chrome 同步存储'}</strong>
+                <p className="hint">{device ? '书签保存在当前浏览器配置中。卸载前请导出完整备份。' : 'Chrome 负责在登录同一账户并开启同步的设备间传递更新。'}</p>
+                <button className="btn btn--primary" onClick={onData}>管理存储与备份</button>
+              </div>
+              <p className="hint">在「数据与整理」中切换存储模式、查看历史版本或导出加密备份。本机模式还支持 WebDAV 手动同步。</p>
+              <h3>浏览器书签</h3>
+              <p className="hint">跟随 Chrome 原生书签的变更与书签库的存储模式独立。</p>
+              <button className="btn btn--ghost" onClick={() => setTab('browsersync')}>配置浏览器同步</button>
+            </>}
             {tab === 'general' && (
               <>
-                <h3>显示与导航</h3>
+                <h3>外观与导航</h3>
+                <label className="toggle-row follow-setting">
+                  <span><strong>主题</strong><small>侧栏和管理工作台共用</small></span>
+                  <select aria-label="主题" value={settings.theme} onChange={e => onPatch({ theme: e.target.value as Settings['theme'] })}>
+                    <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
+                  </select>
+                </label>
+                <label className="toggle-row follow-setting">
+                  <span><strong>书签布局</strong></span>
+                  <select aria-label="书签布局" value={settings.view} onChange={e => onPatch({ view: e.target.value as Settings['view'] })}>
+                    <option value="list">列表</option><option value="grid">网格</option>
+                  </select>
+                </label>
                 <label className="toggle-row">
                   <span><strong>紧凑模式</strong><small>缩小卡片间距，标题和备注各显示一行</small></span>
                   <input type="checkbox" checked={settings.compact} onChange={e => onPatch({ compact: e.target.checked })} />
@@ -253,7 +280,7 @@ export default function SettingsDialog({
 
             {tab === 'archive' && (
               <>
-                <h3>分层存储</h3>
+                <h3>闲置归档</h3>
                 <p className="hint">按收藏、编辑和在 Marknest 内访问的最近日期筛选。置顶和稍后阅读不参与归档。归档只添加标记，仍可浏览、同步和取回，不释放同步空间。</p>
                 <label className="field">
                   <span>未活动天数（0 表示关闭归档）</span>

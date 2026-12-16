@@ -181,3 +181,63 @@ for (const size of [1000, 5000, 10000]) {
       'JS heap ' + (usedSize / 1048576).toFixed(1) + ' MiB, cards ' + rendered);
   });
 }
+
+test('desktop workbench tracks selection, editing, filtering, multi-select and collapse', async t => {
+  const page = await preview(t, 'options.html');
+  page.setDefaultTimeout(5000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const details = page.locator('.bookmark-details');
+  await details.waitFor();
+  const row = page.locator('.bm').nth(1);
+  const title = await row.locator('.bm__title').innerText();
+  await row.locator('.bm__main').click();
+  assert.equal(await details.locator('h2').innerText(), title);
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await details.locator('h2').innerText(), await page.locator('.bm__title').first().innerText());
+  await row.locator('.bm__main').focus();
+  await page.keyboard.press('Space');
+  assert.equal(await details.locator('h2').innerText(), title);
+  await details.getByText('编辑', { exact: true }).click();
+  await page.getByRole('dialog', { name: '编辑书签' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('.sort-btn--select').click();
+  await details.waitFor({ state: 'detached' });
+  await page.keyboard.press('Escape');
+  await details.waitFor();
+  await page.getByLabel('搜索书签', { exact: true }).fill('GitHub');
+  await details.locator('h2').getByText('GitHub', { exact: true }).waitFor();
+  await page.getByLabel('搜索书签', { exact: true }).fill('not-found-xyz');
+  await details.waitFor({ state: 'detached' });
+  await page.getByLabel('搜索书签', { exact: true }).clear();
+  await details.getByLabel('关闭详情').click();
+  await page.reload();
+  await page.locator('.bm').first().waitFor();
+  assert.equal(await details.count(), 0);
+  await page.locator('.row-inspect').first().click();
+  await details.waitFor();
+  await page.setViewportSize({ width: 360, height: 640 });
+  await details.waitFor({ state: 'detached' });
+  await page.locator('.row-inspect').first().click();
+  await page.getByRole('dialog', { name: '书签详情' }).waitFor();
+  await page.keyboard.press('Escape');
+  await details.waitFor({ state: 'detached' });
+});
+
+test('settings link to storage, change layout and theme, keep narrow tabs accessible', async t => {
+  const page = await preview(t, 'options.html');
+  page.setDefaultTimeout(5000);
+  await page.locator('[title^="设置："]').click();
+  await page.getByLabel('主题', { exact: true }).selectOption('dark');
+  await page.getByLabel('书签布局').selectOption('grid');
+  await page.locator('html[data-theme=dark] .bm--grid').first().waitFor();
+  assert.equal(await page.getByRole('tab').count(), 8);
+  for (const width of [320, 480, 621, 1100, 1440]) {
+    await page.setViewportSize({ width, height: 680 });
+    await page.waitForFunction(() => [...document.querySelectorAll('.settings-layout,.settings-body,.settings-nav')]
+      .every(el => el.scrollWidth <= el.clientWidth));
+  }
+  await page.getByRole('tab', { name: '存储与备份' }).click();
+  await page.getByText('管理存储与备份').click();
+  await page.getByRole('dialog', { name: '数据与整理' }).waitFor();
+  assert.equal(await page.getByRole('dialog', { name: '设置', exact: true }).count(), 0);
+});

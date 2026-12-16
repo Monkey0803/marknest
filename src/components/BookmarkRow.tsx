@@ -29,6 +29,9 @@ interface Props {
   selected?: boolean;
   /** 键盘导航的当前焦点卡片 */
   focused?: boolean;
+  inspect?: (bm: Bookmark) => void;
+  preview?: boolean;
+  inspecting?: boolean;
   /** 「定位当前页面书签」命中后的高亮 */
   located?: boolean;
   onToggleSelect?: (bm: Bookmark, range: boolean) => void;
@@ -59,7 +62,7 @@ function Hl({ text, query }: { text: string; query?: string[] }) {
   );
 }
 
-function Favicon({ bm }: { bm: Bookmark }) {
+export function Favicon({ bm }: { bm: Bookmark }) {
   // 依次尝试候选图标地址；首字母色块始终垫底，图标加载成功后才淡入覆盖，
   // 切换候选时不会再出现空白/破图闪烁。key 绑定 url 以便切换书签时重置状态
   const candidates = React.useMemo(() => faviconCandidates(bm), [bm.url, bm.favicon]);
@@ -103,7 +106,7 @@ function Favicon({ bm }: { bm: Bookmark }) {
 
 export default function BookmarkRow({
   bookmark: bm, openPage, onSwitchTab, group, groupPathText, groups, allBookmarks, view, highlighted, query,
-  selectMode, selected, focused, located, onToggleSelect, onOpen, onEdit, onDelete,
+  selectMode, selected, focused, inspect, preview, inspecting, located, onToggleSelect, onOpen, onEdit, onDelete,
   onTogglePin, onToggleReadLater, onCopyLink, onMoveToGroup, onRequestCreateGroup, onTagClick,
   onDragStart, onDragOver, onDrop, onDragEnd, isDragging,
 }: Props) {
@@ -117,7 +120,7 @@ export default function BookmarkRow({
   return (
     <article
       data-bm-id={bm.id}
-      className={`bm bm--${view} ${isDragging ? 'bm--dragging' : ''} ${highlighted ? 'bm--hl' : ''} ${bm.pinned ? 'bm--pinned' : ''} ${selected ? 'bm--selected' : ''} ${focused ? 'bm--focused' : ''} ${located ? 'bm--located' : ''} ${selectMode ? 'bm--select' : ''}`}
+      className={`bm ${inspecting ? "bm--inspecting" : ""} bm--${view} ${isDragging ? 'bm--dragging' : ''} ${highlighted ? 'bm--hl' : ''} ${bm.pinned ? 'bm--pinned' : ''} ${selected ? 'bm--selected' : ''} ${focused ? 'bm--focused' : ''} ${located ? 'bm--located' : ''} ${selectMode ? 'bm--select' : ''}`}
       draggable={!selectMode}
       aria-selected={selected || undefined}
       onDragStart={(e) => {
@@ -152,12 +155,22 @@ export default function BookmarkRow({
       )}
       <div
         className="bm__main"
-        role="link"
+        role={preview ? "button" : "link"}
         tabIndex={selectMode ? -1 : 0}
-        aria-label={`打开书签 ${bm.title}`}
-        onClick={() => { if (!selectMode) onOpen(bm); }}
+        aria-label={`${preview ? '查看详情' : '打开书签'} ${bm.title}`}
+        aria-pressed={preview ? !!inspecting : undefined}
+        onDoubleClick={e => {
+          if (preview && !selectMode && !(e.target as HTMLElement).closest('button')) onOpen(bm);
+        }}
+        onClick={() => { if (!selectMode) (preview && inspect ? inspect : onOpen)(bm); }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && e.target === e.currentTarget && !selectMode) onOpen(bm);
+          if (e.target !== e.currentTarget || selectMode) return;
+          if (e.key === 'Enter') onOpen(bm);
+          if (preview && e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            inspect?.(bm);
+          }
         }}
       >
         <Favicon key={bm.url + bm.favicon} bm={bm} />
@@ -231,6 +244,12 @@ export default function BookmarkRow({
               triggerRef.current?.focus();
             }
           }}>
+          {inspect && <button className="icon-btn row-inspect" type="button"
+            title={preview ? '在新标签页打开' : '查看详情'}
+            aria-label={`${preview ? '打开网页' : '查看详情'} ${bm.title}`}
+            onClick={() => preview ? onOpen(bm) : inspect(bm)}>
+            {preview ? <IconExternal size={15}/> : <IconReadingList size={15}/>}
+          </button>}
           <button ref={triggerRef} className="icon-btn bm__more" title="书签操作"
             aria-label={`书签操作 ${bm.title}`} aria-expanded={actionsOpen}
             onClick={() => setActionsOpen(v => !v)}>

@@ -1,3 +1,4 @@
+import BookmarkDetails from './components/BookmarkDetails';
 import { invertSelection, selectRange, type BatchChange } from './lib/batch';
 import SearchTools from './components/SearchTools';
 import { useCallback, useEffect, useMemo, useRef, useState, useDeferredValue } from 'react';
@@ -84,6 +85,17 @@ export default function App() {
 function Library({ store }: { store: BookmarkStore }) {
   const pinGate = usePinGate();
   const isOptions = window.location.pathname.includes('options');
+
+  const [desktop, setDesktop] = useState(() => isOptions && window.innerWidth >= 1100);
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('mn:detailsCollapsed') === '1');
+  const [overlayId, setOverlayId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isOptions) return;
+    const media = window.matchMedia('(min-width: 1100px)');
+    const update = () => { setDesktop(media.matches); setOverlayId(null); };
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, [isOptions]);
 
   const [initial] = useState(() => sidebarPosition(store.state,
     !isOptions && store.state.settings.rememberSidebar ? localStorage.getItem('mn:sidebar') : null));
@@ -611,6 +623,12 @@ function Library({ store }: { store: BookmarkStore }) {
     return items;
   }, [visibleBookmarks, trash, parsed, activeGroup, activeTag, settings.sort, folderQueries, subtreeMap, matchCtx, view]);
   filteredRef.current = filtered;
+  const canInspect = isOptions && view === 'bookmarks' && activeGroup !== 'trash' && !selectMode;
+  const docked = canInspect && desktop && !collapsed;
+  const detail = canInspect && (docked || overlayId)
+    ? filtered.find(b => b.id === (docked ? focusedId : overlayId)) ?? (docked ? filtered[0] : undefined)
+    : undefined;
+
 
   /* ------------------------ 多选 ------------------------ */
   const isRealGroup = (id: string) => groupById.has(id);
@@ -726,15 +744,16 @@ function Library({ store }: { store: BookmarkStore }) {
           e.preventDefault();
           const dir = e.key === 'ArrowDown' ? 1 : -1;
           const idx = rows.findIndex((b) => b.id === focusedId);
-          const nextIdx = idx < 0
+          const nextIdx = idx < 0 && docked ? Math.min(rows.length - 1, Math.max(0, dir)) : idx < 0
             ? (dir === 1 ? 0 : rows.length - 1)
             : Math.min(rows.length - 1, Math.max(0, idx + dir));
+          if (target.matches('.bm__main[role="button"]')) target.blur();
           setFocusedId(rows[nextIdx].id);
           setScrollRequest({ id: rows[nextIdx].id });
           return;
         }
-        if (e.key === 'Enter' && focusedId && !target.closest('button, a, [role=link]')) {
-          const bm = rows.find((b) => b.id === focusedId);
+        if (e.key === 'Enter' && (focusedId || docked) && !target.closest('button, a, [role=link], [role=button]')) {
+          const bm = rows.find((b) => b.id === focusedId) ?? (docked ? rows[0] : undefined);
           if (bm) {
             e.preventDefault();
             storeRef.current.visitBookmark(bm.id, bm.url);
@@ -764,7 +783,7 @@ function Library({ store }: { store: BookmarkStore }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [panel, query, showSearchTools, activeTag, focusedId, selectMode, selectAll, clearSelection, toggleSelect, view,
+  }, [panel, query, showSearchTools, activeTag, docked, focusedId, selectMode, selectAll, clearSelection, toggleSelect, view,
     activeGroup, openAddDialog, locateBookmark, performUndo, performRedo, switcherOpen,
     createGroupOpen, bookmarkDialog, groupSettingsOpen, pendingDeleteGroupId, tagPanelOpen, bulkTagOpen,
     settingsOpen, recycleOpen, smartFoldersOpen, insightsOpen, dedupeOpen, batchEditOpen, pinTarget]);
@@ -1065,6 +1084,31 @@ function Library({ store }: { store: BookmarkStore }) {
     manual: '自定义', recent: '最近更新', title: '标题', visits: '访问次数',
   };
 
+  const toggleDetails = () => {
+    localStorage.setItem('mn:detailsCollapsed', collapsed ? '0' : '1');
+    setCollapsed(!collapsed);
+  };
+  const inspect = (b: Bookmark) => {
+    setFocusedId(b.id);
+    if (!desktop) setOverlayId(b.id);
+    else if (collapsed) toggleDetails();
+  };
+  const itemActions = {
+    onOpen: (b: Bookmark) => store.visitBookmark(b.id, b.url),
+    onEdit: (b: Bookmark) => { setOverlayId(null); setBookmarkDialog({ editing: b }); },
+    onMoveToGroup: handleMoveToGroup,
+    onDelete: (b: Bookmark) => { setOverlayId(null); handleDeleteBookmark(b); },
+    onTogglePin: (b: Bookmark) => store.togglePin(b.id),
+    onToggleReadLater: (b: Bookmark) => {
+      store.setReadLater(b.id, !b.readLater);
+      showToast(b.readLater ? '已移出阅读清单' : '已加入阅读清单，打开后自动移出');
+    },
+    onCopyLink: (b: Bookmark) => {
+      void copyText(b.url).then(ok => showToast(ok ? '链接已复制' : `复制失败：${b.url}`));
+    },
+    onTagClick: (tag: string) => { setOverlayId(null); setActiveTag(tag); },
+  };
+
   return (
     <div className={`app ${isOptions ? 'app--wide' : ''} ${settings.compact ? 'app--compact' : ''}`}>
       <header className="topbar">
@@ -1082,11 +1126,14 @@ function Library({ store }: { store: BookmarkStore }) {
           <span className="brand__mark"><IconBookmark size={17} /></span>
           <div className="brand__text">
             <strong>Marknest</strong>
-            <span>书签管家</span>
+            <span>{isOptions ? '管理工作台' : '书签管家'}</span>
           </div>
         </div>
         <SyncBadge device={store.device} sync={store.sync} onRefresh={refresh} />
         <div className="topbar__actions">
+          {canInspect && desktop && <button className="btn btn--ghost btn--sm" aria-pressed={docked} onClick={toggleDetails}>
+            <IconReadingList size={14}/>详情
+          </button>}
           {deadLinkCount > 0 && (
             <button
               className="icon-btn topbar__alert"
@@ -1773,22 +1820,11 @@ function Library({ store }: { store: BookmarkStore }) {
                   openPage={findOpen(bm.url)}
                   onSwitchTab={page => void handleOpenTab(page.id, page)}
                   onToggleSelect={toggleSelect}
-                  onOpen={(b) => store.visitBookmark(b.id, b.url)}
-                  onEdit={(b) => setBookmarkDialog({ editing: b })}
-                  onMoveToGroup={handleMoveToGroup}
+                  {...itemActions}
+                  inspect={canInspect ? inspect : undefined}
+                  inspecting={detail?.id === bm.id}
+                  preview={docked}
                   onRequestCreateGroup={requestCreateGroup}
-                  onDelete={(b) => handleDeleteBookmark(b)}
-                  onTogglePin={(b) => store.togglePin(b.id)}
-                  onToggleReadLater={(b) => {
-                    store.setReadLater(b.id, !b.readLater);
-                    showToast(b.readLater ? '已移出阅读清单' : '已加入阅读清单，打开后自动移出');
-                  }}
-                  onCopyLink={(b) => {
-                    void copyText(b.url).then((ok) => {
-                      showToast(ok ? '链接已复制' : `复制失败：${b.url}`);
-                    });
-                  }}
-                  onTagClick={(t) => setActiveTag(t)}
                   onDragStart={(id) => { dragId.current = id; setDraggingId(id); setFocusedId(id); }}
                   onDragOver={() => {}}
                   onDrop={(targetId) => {
@@ -1810,7 +1846,7 @@ function Library({ store }: { store: BookmarkStore }) {
             <button className="bottom-btn" onClick={() => setPanel('groups')} title="管理分组">
               <IconFolder size={15} /> <span className="bottom-btn__label">分组</span>
             </button>
-            <button className="bottom-btn" onClick={() => setSettingsOpen(true)} title="设置：自动标签、浏览器同步、死链巡检、分层存储、快捷键、私密">
+            <button className="bottom-btn" onClick={() => setSettingsOpen(true)} title="设置：外观与导航、快捷键、自动标签、存储与备份、浏览器同步、闲置归档、私密分组">
               <IconSliders size={15} /> <span className="bottom-btn__label">设置</span>
             </button>
             <button className="bottom-btn" onClick={() => setInsightsOpen(true)} title="数据洞察">
@@ -1829,9 +1865,12 @@ function Library({ store }: { store: BookmarkStore }) {
             <span className="bottombar__version">v{store.manifestVersion}</span>
           </footer>
         </main>
+        {detail && <BookmarkDetails key={detail.id} item={detail} modal={!docked}
+          groups={visibleGroups} paths={groupPathText} {...itemActions}
+          onClose={() => docked ? toggleDetails() : setOverlayId(null)} />}
       </div>
 
-      {view !== 'tabs' && (
+      {!isOptions && view !== 'tabs' && (
         <button className="fab" onClick={openAddDialog} aria-label="添加书签" title="添加书签（自动填入当前页面）">
           <IconPlus size={22} />
         </button>
@@ -2042,6 +2081,8 @@ function Library({ store }: { store: BookmarkStore }) {
         groups={allGroups}
         bookmarks={visibleBookmarks}
         failureCount={deadLinkCount}
+        device={store.device}
+        onData={() => { setSettingsOpen(false); setPanel('data'); }}
         onClose={() => setSettingsOpen(false)}
         onPatch={handleSettingsPatch}
         onArchive={handleArchive}

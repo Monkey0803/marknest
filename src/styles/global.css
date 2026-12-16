@@ -1799,3 +1799,60 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .history-panel > * { margin-block: 6px; }
 .history-panel input { width: 100%; min-width: 0; }
 .history-panel button { white-space: normal; height: auto; min-height: 32px; }
+
+/* 独立管理页共用侧栏的列表、分组与主题。 */
+.app--wide { max-width: 1800px; }
+.app--wide .bm:has(.row-inspect) .bm__title-row { padding-right: 62px; }
+.app--wide .bm--list:has(.row-inspect) .bm__url { padding-right: 48px; }
+.row-inspect { width: 28px; height: 28px; color: var(--muted); }
+.app--wide .bm--inspecting { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.bookmark-details {
+  display: flex; flex-direction: column; min-height: 0; flex: 0 0 clamp(292px, 24vw, 390px);
+  border-left: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  font-size: 13px; line-height: 1.55; overflow-wrap: anywhere;
+}
+.modal-backdrop > .bookmark-details {
+  flex: 0 1 400px; max-height: 88dvh; max-width: 100%; border: 1px solid var(--line);
+  border-radius: var(--r-lg); box-shadow: var(--shadow-lg); outline: none;
+}
+.bookmark-details header { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px 14px 22px; border-bottom: 1px solid var(--line); }
+.detail-body { overflow: auto; padding: 22px; }
+.detail-site, .detail-url, .detail-tags { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.detail-site { font-family: var(--font-mono); }
+.detail-site .bm-favicon-wrap, .detail-site .bm-favicon { width: 38px; height: 38px; }
+.detail-body h2 { font: 600 22px/1.35 var(--font-display); margin: 16px 0 4px; }
+.detail-url { align-items: flex-start; justify-content: space-between; margin-bottom: 18px; }
+.detail-url span { max-height: 86px; overflow: auto; }
+.detail-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+.detail-actions .btn { padding: 0 6px; }
+.detail-actions [aria-pressed=true] { background: var(--accent-soft); color: var(--accent); }
+.detail-field, .detail-body h3 { display: block; font: 600 12px var(--font-ui); margin: 22px 0 8px; color: var(--ink-2); }
+.detail-field select { display: block; width: 100%; margin-top: 8px; padding: 9px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r-sm); font: inherit; }
+.detail-tags { flex-wrap: wrap; }
+.detail-tags .tag-pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.detail-body p { white-space: pre-wrap; color: var(--ink-2); margin: 0; }
+.detail-body dl { display: grid; grid-template-columns: auto 1fr; gap: 10px; padding: 16px 0; margin: 20px 0; border-block: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.detail-body dd { margin: 0; text-align: right; color: var(--ink-2); }
+.detail-delete { color: var(--danger); width: 100%; }
+.storage-summary { padding: 16px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); }
+.storage-summary .hint, .settings-body > .hint { margin-block: 10px 16px; }
+@media (min-width: 1100px) {
+  .app--wide .topbar { padding: 14px 24px; min-height: 68px; }
+  .app--wide > .searchbar { position: absolute; top: 13px; left: 28%; width: 37%; height: 41px; margin: 0; }
+  .app--wide .content__bar { padding: 18px 22px 14px; }
+  .app--wide .bookmark-list { padding: 4px 22px 24px; gap: 10px; }
+}
+.settings-modal.modal { width: min(720px, 100%); max-width: 720px; }
+@media (min-width: 621px) {
+  .settings-modal .settings-nav { width: 166px; padding: 6px 10px; }
+  .settings-nav__item[data-section] { position: relative; margin-top: 34px; }
+  .settings-nav__item[data-section]::before { content: attr(data-section); position: absolute; bottom: calc(100% + 7px); left: 10px; font-size: 11px; font-weight: 500; color: var(--muted); pointer-events: none; }
+  .settings-nav__item { border-radius: var(--r-sm); min-height: 38px; }
+  .settings-modal .settings-body { padding: 22px 24px; }
+}
+@media (max-width: 620px) {
+  .settings-modal .settings-layout { flex-direction: column; }
+  .settings-modal .settings-nav { display: grid; width: 100%; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 3px; border: none; padding: 6px; }
+  .settings-modal .settings-nav__item { justify-content: center; padding: 8px 0; font-size: 11px; border: none; border-radius: var(--r-sm); }
+  .settings-modal .settings-nav__item svg { display: none; }
+}

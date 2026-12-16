@@ -72,6 +72,7 @@ test('upgrade protects private folders in search, HTML and complete exports', as
   await search.fill('PrivateItem');
   await page.locator('[data-bm-id=b0]').waitFor({ state: 'detached' });
   assert.equal(await page.locator('.bm').count(), 0);
+  assert.equal(await page.locator('.bookmark-details').count(), 0);
   await search.clear();
   await page.locator('[title="数据与整理"]').click();
   const download = page.waitForEvent('download');
@@ -108,7 +109,7 @@ async function addBookmark(page, url, title) {
   assert.equal(await name.inputValue(), title);
   await name.press('Enter');
   await dialog.waitFor({ state: 'detached' });
-  await page.getByText(title, { exact: true }).waitFor();
+  await page.locator('.bookmark-list').getByText(title, { exact: true }).waitFor();
 }
 
 test('Chrome quota failure survives closing the page and both recovery paths restore data', async t => {
@@ -143,7 +144,7 @@ test('Chrome quota failure survives closing the page and both recovery paths res
     await item.getByText('查看与恢复').click();
     next.once('dialog', dialog => dialog.accept());
     await item.getByText('恢复此版本').click();
-    await next.getByText('Recovered bookmark', { exact: true }).waitFor();
+    await next.locator('.bookmark-list').getByText('Recovered bookmark', { exact: true }).waitFor();
     const result = await next.evaluate(async () => ({
       meta: (await chrome.storage.sync.get('mn:meta'))['mn:meta'],
       bookmarks: (await chrome.storage.local.get('mn:complete'))['mn:complete'].state.bookmarks,
@@ -229,10 +230,10 @@ test('device mode isolates edits, survives reload and returns to Chrome after ve
   await addBookmark(page, 'https://local.test/', 'Device only');
   await page.locator('.sync-badge--synced').waitFor();
   await page.reload();
-  await page.getByText('Device only', { exact: true }).waitFor();
+  await page.locator('.bookmark-list').getByText('Device only', { exact: true }).waitFor();
   assert.deepEqual(await cloud(), before);
   await changeMode(page, false);
-  await page.getByText('Device only', { exact: true }).waitFor();
+  await page.locator('.bookmark-list').getByText('Device only', { exact: true }).waitFor();
   assert.notDeepEqual(await cloud(), before);
 });
 
@@ -340,7 +341,7 @@ test('changed Chrome baseline leaves device mode and both libraries intact', asy
   await page.getByText(/Chrome 版本已变化/).waitFor();
   assert.deepEqual(await page.evaluate(() => chrome.storage.sync.get(null)), legacy.sync);
   await page.reload();
-  await page.getByText('My local copy', { exact: true }).waitFor();
+  await page.locator('.bookmark-list').getByText('My local copy', { exact: true }).waitFor();
 });
 
 test('immediate close after local draft persists offers recovery', async t => {
@@ -361,7 +362,7 @@ test('immediate close after local draft persists offers recovery', async t => {
   await draft.getByText('查看与恢复').click();
   next.once('dialog', dialog => dialog.accept());
   await draft.locator('.btn--primary').click();
-  await next.getByText('Pending device draft', { exact: true }).waitFor();
+  await next.locator('.bookmark-list').getByText('Pending device draft', { exact: true }).waitFor();
 });
 
 test('narrow panel links, selected group suggestion and undo', async t => {
@@ -433,9 +434,9 @@ test('device saves changed rows only, quarantines corruption and restores snapsh
   await page.getByText('查看与恢复').click();
   page.once('dialog', d => d.accept());
   await page.getByText('恢复此版本').click();
-  await page.getByText('Second', { exact: true }).waitFor();
+  await page.locator('.bookmark-list').getByText('Second', { exact: true }).waitFor();
   await page.reload();
-  await page.getByText('First', { exact: true }).waitFor();
+  await page.locator('.bookmark-list').getByText('First', { exact: true }).waitFor();
   assert(await page.evaluate(() => new Promise(resolve => {
     const req = indexedDB.open('marknest-library');
     req.onsuccess = () => {
@@ -498,7 +499,7 @@ test('failed header write rolls back row changes and retry succeeds', async t =>
   await page.locator('.sync-badge').click();
   await page.locator('.sync-badge--synced').waitFor();
   await page.reload();
-  await page.getByText('Atomic', { exact: true }).waitFor();
+  await page.locator('.bookmark-list').getByText('Atomic', { exact: true }).waitFor();
 });
 
 test('pagehide retains a draft even before the async write starts', async t => {
@@ -515,7 +516,7 @@ test('pagehide retains a draft even before the async write starts', async t => {
   await draft.getByText('查看与恢复').click();
   page.once('dialog', d => d.accept());
   await draft.getByText('恢复此版本').click();
-  await page.getByText('Early', { exact: true }).waitFor();
+  await page.locator('.bookmark-list').getByText('Early', { exact: true }).waitFor();
 });
 
 test('2.0 embedded library converts on first edit and encrypted file rebuilds a broken library', async t => {
@@ -541,11 +542,11 @@ test('2.0 embedded library converts on first edit and encrypted file rebuilds a 
     };
   }));
   await page.reload();
-  await page.getByText('Legacy', { exact: true }).waitFor();
+  await page.locator('.bookmark-list').getByText('Legacy', { exact: true }).waitFor();
   await addBookmark(page, 'https://after.test/', 'After upgrade');
   await page.locator('.sync-badge--synced').waitFor();
   await page.reload();
-  await page.getByText('Legacy', { exact: true }).waitFor();
+  await page.locator('.bookmark-list').getByText('Legacy', { exact: true }).waitFor();
   await page.locator('[title="数据与整理"]').click();
   await page.locator('.storage-tools summary').click();
   await page.getByPlaceholder('备份口令', { exact: true }).fill('secret');
@@ -560,6 +561,19 @@ test('2.0 embedded library converts on first edit and encrypted file rebuilds a 
   });
   page.once('dialog', d => d.accept());
   await page.getByText('恢复完整书签库').click();
-  await page.getByText('After upgrade', { exact: true }).waitFor();
-  await page.getByText('Legacy', { exact: true }).waitFor();
+  await page.locator('.bookmark-list').getByText('After upgrade', { exact: true }).waitFor();
+  await page.locator('.bookmark-list').getByText('Legacy', { exact: true }).waitFor();
+});
+
+test('workbench pin action persists in extension storage after reload', async t => {
+  const { page, url } = await launchExtension(t);
+  await page.goto(url);
+  await watchSnapshots(page);
+  await addBookmark(page, 'https://detail.test/', 'Detail item');
+  const details = page.locator('.bookmark-details');
+  await details.getByText('置顶', { exact: true }).click();
+  await page.waitForFunction(() => window.snapshot?.bookmarks[0]?.pinned);
+  await page.reload();
+  await details.getByText('取消置顶', { exact: true }).waitFor();
+  assert.equal(await details.locator('h2').innerText(), 'Detail item');
 });
